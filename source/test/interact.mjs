@@ -72,10 +72,13 @@ await page.click('#save'); await page.click('.dlg >> text="Save anyway"');
 await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
 console.log('shared:', await page.evaluate(() => window.__shared));
 await page.click('.dlg >> text="Stay on this sheet"');
-// leaving a saved sheet drops it: no list on the start screen
+// leaving a saved sheet keeps it under Saved sheets
+assert.equal(await page.textContent('#save'), 'Save again');
 await page.click('#back');
 assert.equal(await page.locator('.home').isVisible(), true);
-assert.equal(await page.locator('.drafts').count(), 0);
+assert.equal(await page.locator('.drafts.unsaved').count(), 0);
+assert.equal(await page.locator('.saved .draft').count(), 2);
+assert.match(await page.textContent('.saved .draft .dgo >> nth=0'), /A\/B: Test\?.*Mod 3 · Trauma - Pelvis Injury.*PDF saved \d{4}/);
 
 // an unsaved sheet is kept when leaving, and comes back as it was
 await page.click('text="Mod 2"'); await page.click('button.big:has-text("Medical")');
@@ -95,9 +98,9 @@ await page.click('#tgo'); await page.waitForTimeout(1200);
 const before = await st(); const scoreBefore = await score();
 await page.click('#back');
 assert.equal(await page.locator('.dlg').count(), 0);
-assert.match(await page.textContent('.draft .dgo'), /Jane Doe/);
-assert.match(await page.textContent('.draft .dgo'), /Mod 2 · Medical/);
-assert.match(await page.textContent('.draft .dgo'), /clock running/);
+assert.match(await page.textContent('.unsaved .draft .dgo'), /Jane Doe/);
+assert.match(await page.textContent('.unsaved .draft .dgo'), /Mod 2 · Medical/);
+assert.match(await page.textContent('.unsaved .draft .dgo'), /clock running/);
 // start a second sheet in another mod while the first waits
 await page.click('text="Mod 1"'); await page.click('button.big:has-text("Vital Signs")');
 assert.match(await page.textContent('#back'), /1 unsaved/);
@@ -115,7 +118,7 @@ await page.click('#next'); await page.click('.dlg >> text="Keep it and start nex
 assert.equal(await page.inputValue('input[data-f="trainee"]'), '');
 assert.match(await page.textContent('#back'), /2 unsaved/);
 await page.click('#back');   // untouched blank sheet is dropped
-assert.equal(await page.locator('.draft').count(), 2);
+assert.equal(await page.locator('.unsaved .draft').count(), 2);
 // back to the first one
 await page.click('.draft .dgo:has-text("Jane Doe")');
 assert.match(await page.textContent('.top .ttl b'), /Mod 2 · Medical/);
@@ -145,13 +148,48 @@ if (await page.locator('.dlg >> text="Save anyway"').count()) await page.click('
 await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
 await page.click('.dlg >> text="Stay on this sheet"');
 await page.click('#back');
-assert.equal(await page.locator('.draft').count(), 1);
-assert.match(await page.textContent('.draft .dgo'), /Sam Roe/);
+assert.equal(await page.locator('.unsaved .draft').count(), 1);
+assert.match(await page.textContent('.unsaved .draft .dgo'), /Sam Roe/);
 // discard asks first
 await page.click('.draft >> text="Discard"');
 assert.match(await page.textContent('.dlg h3'), /Discard this sheet/);
-await page.click('.dlg >> text="Keep"'); assert.equal(await page.locator('.draft').count(), 1);
+await page.click('.dlg >> text="Keep"'); assert.equal(await page.locator('.unsaved .draft').count(), 1);
 await page.click('.draft >> text="Discard"'); await page.click('.dlg .danger');
+assert.equal(await page.locator('.drafts.unsaved').count(), 0);
+// a saved sheet can be reopened as it was, and saved again
+assert.equal(await page.locator('.saved .draft').count(), 3);
+await page.click('.saved .dgo:has-text("Jane Doe")');
+assert.match(await page.textContent('.top .ttl b'), /Mod 2 · Medical/);
+const again = await st();
+for (const k of ['trainee', 'eid', 'chk', 'val', 'notes', 'crit', 'feedback', 'scenario', 'pass']) assert.deepEqual(again[k], before[k], 'saved ' + k);
+assert.equal(await page.evaluate(() => window.EVAL_APP.sig.empty()), false);
+assert.equal(await page.textContent('#save'), 'Save again');
+assert.equal(await page.locator('#back .badge').count(), 0);
+await page.click('#next');   // unchanged saved sheet: no question asked
+assert.equal(await page.locator('.dlg').count(), 0);
+await page.click('#back');
+assert.equal(await page.locator('.saved .draft').count(), 3);
+// changing a saved sheet moves it back to Sheets in progress until it is saved again
+await page.click('.saved .dgo:has-text("Jane Doe")');
+await page.fill('textarea[data-f="feedback"]', 'Good scene control. Reviewed with trainee.');
+assert.equal(await page.textContent('#save'), 'Save PDF');
+await page.click('#back');
+assert.match(await page.textContent('.unsaved .draft .dgo'), /Jane Doe.*changed since its PDF/);
+assert.equal(await page.locator('.saved .draft').count(), 2);
+await page.click('.unsaved .dgo:has-text("Jane Doe")');
+await page.click('#save'); await page.waitForSelector('.dlg');
+if (await page.locator('.dlg >> text="Save anyway"').count()) await page.click('.dlg >> text="Save anyway"');
+await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
+await page.click('.dlg >> text="Next trainee"');
+await page.click('#back');
+assert.equal(await page.locator('.drafts.unsaved').count(), 0);
+assert.equal(await page.locator('.saved .draft').count(), 3);
+// clearing saved sheets: one, then all
+await page.click('.saved .draft >> nth=0 >> text="Clear"');
+assert.match(await page.textContent('.dlg h3'), /Clear this saved sheet/);
+await page.click('.dlg .primary');
+assert.equal(await page.locator('.saved .draft').count(), 2);
+await page.click('.clearall'); await page.click('.dlg .primary');
 assert.equal(await page.locator('.drafts').count(), 0);
 // a reload keeps unsaved sheets, in this tab only
 const kept = () => page.evaluate(() => { const r = sessionStorage.getItem('emt-eval-unsaved-v1'); return r ? JSON.parse(r) : null; });
@@ -183,7 +221,7 @@ for (const key of ['trainee', 'chk', 'notes', 'pass', 'proctor', 'date']) assert
 assert.equal(await page.inputValue('textarea[data-n="r1"]'), 'Cuff too loose');
 assert.match(await page.textContent('#back'), /1 unsaved/);
 await page.click('#back');
-assert.equal(await page.locator('.draft').count(), 2);
+assert.equal(await page.locator('.unsaved .draft').count(), 2);
 assert.match(await page.textContent('.draft .dgo:has-text("Rita Lo")'), /clock running/);
 await page.click('.draft .dgo:has-text("Rita Lo")');
 assert.equal(await page.evaluate(() => window.EVAL_APP.sig.empty()), false);
@@ -204,16 +242,22 @@ await p2.close();
 await page.click('#save'); await page.waitForSelector('.dlg');
 const [dl2] = await Promise.all([page.waitForEvent('download'), page.click('.dlg >> text="Save anyway"')]);
 await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
-k = await kept(); assert.equal(k.sheets.length, 1); assert.equal(k.sheets[0].st.trainee, 'Al Vu'); assert.equal(k.onScreen, -1);
+k = await kept(); assert.equal(k.sheets.length, 2); assert.equal(k.sheets[0].st.trainee, 'Al Vu'); assert.equal(k.sheets[0].saved, false);
+assert.equal(k.onScreen, 1); assert.equal(k.sheets[1].saved, true);
 await page.click('.dlg >> text="Stay on this sheet"');
-await page.reload();   // a saved sheet does not come back
-assert.equal(await page.locator('.home').isVisible(), true);
-assert.equal(await page.locator('.draft').count(), 1);
+await page.reload();   // the saved sheet comes back too, still marked saved
+assert.match(await page.textContent('.top .ttl b'), /Mod 2 · Medical/);
+assert.equal(await page.textContent('#save'), 'Save again');
+await page.click('#back');
+assert.equal(await page.locator('.unsaved .draft').count(), 1);
+assert.equal(await page.locator('.saved .draft').count(), 1);
 await page.click('.draft >> text="Discard"'); await page.click('.dlg .danger');
+await page.click('.saved .draft >> text="Clear"'); await page.click('.dlg .primary');
+assert.equal(await page.locator('.drafts').count(), 0);
 assert.equal(await kept(), null);
 console.log('reload checks passed');
 
-// nothing left behind once every sheet is saved or discarded
+// nothing left behind once every sheet is discarded or cleared
 
 const stored = await page.evaluate(async () => ({ ls: localStorage.length, ss: sessionStorage.length, ck: document.cookie, idb: (indexedDB.databases ? (await indexedDB.databases()).length : 0) }));
 console.log('storage:', stored);

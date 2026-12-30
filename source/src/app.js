@@ -1,7 +1,8 @@
 /* Evaluator check sheet: screen, scoring, clock, signature and PDF hand-off.
-   Unsaved sheets (the one on screen plus those set aside in app.open) are mirrored to this
-   tab's sessionStorage so an accidental reload does not lose them. A sheet leaves that store
-   when its PDF is saved or it is discarded, and the browser drops the store when the tab closes.
+   Sheets (the one on screen plus those set aside in app.open, unsaved or already saved as a
+   PDF) are mirrored to this tab's sessionStorage, so an accidental reload does not lose them
+   and a saved sheet can be reopened. A sheet leaves that store when it is discarded or cleared,
+   and the browser drops the store when the tab closes.
    Nothing else is stored, and nothing is sent anywhere. */
 (function () {
   'use strict';
@@ -29,8 +30,8 @@
 
   var app = {
     cls: 'TC40', mod: null, examLabel: '', form: null, st: null, dirty: false,
-    cur: null,   /* the sheet on screen: { mod, examLabel, form, st, sig, timer } */
-    open: [],    /* unsaved sheets set aside, in memory only */
+    cur: null,   /* the sheet on screen: { mod, examLabel, form, st, sig, timer, saved, everSaved, savedAt } */
+    open: [],    /* sheets set aside: unsaved ones, and saved ones kept so they can be reopened */
     proctor: '', date: '',
     timer: { running: false, start: 0, acc: 0, tick: null },
     sig: null
@@ -39,7 +40,7 @@
 
   var root = $('#app');
 
-  /* ================= keeping unsaved sheets across a reload ================= */
+  /* ================= keeping sheets across a reload ================= */
 
   var KEEP = 'emt-eval-unsaved-v1', keepTimer = null;
   function store() { try { return window.sessionStorage; } catch (e) { return null; } }
@@ -47,10 +48,16 @@
   function snap(d, timer, strokes) {
     var st = {}, k;
     for (k in d.st) if (k !== 'sig' && k !== 'sigAspect') st[k] = d.st[k];
-    return { mod: d.mod, examLabel: d.examLabel, formId: d.form.id, st: st, sig: strokes, timer: timer };
+    return { mod: d.mod, examLabel: d.examLabel, formId: d.form.id, st: st, sig: strokes, timer: timer,
+      saved: d === app.cur ? isSaved() : !!d.saved, everSaved: !!d.everSaved, savedAt: d.savedAt || '' };
+  }
+  /* The sheet on screen has a PDF and has not been changed since. */
+  function isSaved() { return !!(app.cur && app.cur.everSaved && !app.dirty); }
+  function waiting(saved) {
+    return app.open.filter(function (d) { return d !== app.cur && !!d.saved === saved; });
   }
 
-  /* Writes the unsaved sheets to the tab's session store, or empties it when there are none. */
+  /* Writes the kept sheets to the tab's session store, or empties it when there are none. */
   function keepNow() {
     clearTimeout(keepTimer); keepTimer = null;
     var s = store(); if (!s) return;
@@ -60,7 +67,7 @@
         if (d === app.cur) return;
         list.push(snap(d, d.timer, d.sig));
       });
-      if (app.cur && app.dirty) {
+      if (app.cur && (app.dirty || app.cur.everSaved)) {
         onScreen = list.length;
         list.push(snap(app.cur, { running: t.running, start: t.start, acc: t.acc }, app.sig ? app.sig.strokes() : app.cur.sig));
       }
@@ -87,7 +94,8 @@
         for (k in blank) st[k] = Object.prototype.hasOwnProperty.call(x.st, k) ? x.st[k] : blank[k];
         var tm = x.timer || {};
         var d = { mod: x.mod, examLabel: x.examLabel, form: form, st: st, sig: x.sig || [],
-          timer: { running: !!tm.running, start: +tm.start || 0, acc: +tm.acc || 0 } };
+          timer: { running: !!tm.running, start: +tm.start || 0, acc: +tm.acc || 0 },
+          saved: !!x.saved, everSaved: !!x.everSaved, savedAt: x.savedAt || '' };
         app.open.push(d);
         if (i === data.onScreen) back = d;
       });
@@ -97,14 +105,15 @@
 
   /* ================= start screen ================= */
 
-  /* Sets the sheet on screen aside. An unsaved sheet stays in app.open (memory only),
-     a saved or untouched one is dropped. Its clock keeps its state. */
+  /* Sets the sheet on screen aside. An unsaved sheet and a sheet already saved as a PDF both
+     stay in app.open; an untouched one is dropped. Its clock keeps its state. */
   function park() {
     var d = app.cur, t = app.timer;
     clearInterval(t.tick); t.tick = null;
     if (d) {
       var at = app.open.indexOf(d);
-      if (app.dirty) {
+      if (app.dirty || d.everSaved) {
+        d.saved = isSaved();
         d.sig = app.sig ? app.sig.strokes() : [];
         d.timer = { running: t.running, start: t.start, acc: t.acc };
         if (!t.running && !d.st.timeManual && t.acc > 0) d.st.time = CORE.mmss(t.acc);
@@ -118,32 +127,51 @@
 
   function draftMs(d) { return d.timer.acc + (d.timer.running ? Date.now() - d.timer.start : 0); }
 
-  function openList() {
-    var box = el('div', 'step drafts');
-    box.appendChild(el('h2', '', 'Sheets in progress'));
-    app.open.forEach(function (d) {
+  function clearSheets(list) {
+    list.forEach(function (d) { var at = app.open.indexOf(d); if (at >= 0) app.open.splice(at, 1); });
+    keepNow();
+    showHome();
+  }
+
+  function openList(saved) {
+    var list = waiting(saved);
+    var box = el('div', 'step drafts ' + (saved ? 'saved' : 'unsaved'));
+    box.appendChild(el('h2', '', saved ? 'Saved sheets' : 'Sheets in progress'));
+    list.forEach(function (d) {
+      var who = d.st.trainee.trim() || 'No name yet';
       var row = el('div', 'draft');
       var go = el('button', 'dgo'); go.type = 'button';
-      go.appendChild(el('b', '', d.st.trainee.trim() || 'No name yet'));
+      go.appendChild(el('b', '', who));
       var bits = ['Mod ' + d.mod + ' \u00b7 ' + d.examLabel,
         CORE.fmt(CORE.total(d.form, d.st)) + ' / ' + CORE.fmt(d.form.total)];
-      if (d.timer.running) bits.push('clock running');
-      else if (draftMs(d) > 0) bits.push('clock ' + CORE.mmss(draftMs(d)));
+      if (saved) bits.push('PDF saved' + (d.savedAt ? ' ' + d.savedAt : ''));
+      else {
+        if (d.everSaved) bits.push('changed since its PDF');
+        if (d.timer.running) bits.push('clock running');
+        else if (draftMs(d) > 0) bits.push('clock ' + CORE.mmss(draftMs(d)));
+      }
       go.appendChild(el('span', '', bits.join(' \u00b7 ')));
       go.addEventListener('click', function () { resume(d); });
-      var x = el('button', 'ghost sm', 'Discard'); x.type = 'button';
+      var x = el('button', 'ghost sm', saved ? 'Clear' : 'Discard'); x.type = 'button';
       x.addEventListener('click', function () {
-        dialog('Discard this sheet?', [(d.st.trainee.trim() || 'No name yet') + ', Mod ' + d.mod + ' ' + d.examLabel + '.',
+        var what = who + ', Mod ' + d.mod + ' ' + d.examLabel + '.';
+        if (saved) dialog('Clear this saved sheet?', [what, 'Its PDF is already saved. This only takes the sheet off this iPad.'],
+          [{ label: 'Keep' }, { label: 'Clear', cls: 'primary', fn: function () { clearSheets([d]); } }]);
+        else dialog('Discard this sheet?', [what, d.everSaved ? 'Changes made since its PDF was saved will be lost.' :
           'It has not been saved as a PDF. Discarding clears it for good.'],
-          [{ label: 'Keep' }, { label: 'Discard', cls: 'danger', fn: function () {
-            var at = app.open.indexOf(d); if (at >= 0) app.open.splice(at, 1);
-            keepNow();
-            showHome();
-          } }]);
+          [{ label: 'Keep' }, { label: 'Discard', cls: 'danger', fn: function () { clearSheets([d]); } }]);
       });
       row.appendChild(go); row.appendChild(x);
       box.appendChild(row);
     });
+    if (saved && list.length > 1) {
+      var all = el('button', 'ghost sm clearall', 'Clear all saved sheets'); all.type = 'button';
+      all.addEventListener('click', function () {
+        dialog('Clear all saved sheets?', [list.length + ' saved sheets come off this iPad. Their PDFs are already saved.'],
+          [{ label: 'Keep' }, { label: 'Clear all', cls: 'primary', fn: function () { clearSheets(list); } }]);
+      });
+      box.appendChild(all);
+    }
     return box;
   }
 
@@ -163,7 +191,8 @@
     ci.addEventListener('input', function () { app.cls = ci.value.trim(); keepSoon(); });
     cl.appendChild(ci);
     h.appendChild(cl);
-    if (app.open.length) h.appendChild(openList());
+    if (waiting(false).length) h.appendChild(openList(false));
+    if (waiting(true).length) h.appendChild(openList(true));
 
     var s1 = el('div', 'step'); s1.appendChild(el('h2', '', 'Module'));
     var b1 = el('div', 'btns'); s1.appendChild(b1);
@@ -202,8 +231,8 @@
     });
 
     h.appendChild(s1); h.appendChild(s2); h.appendChild(s3);
-    h.appendChild(el('p', 'fine', 'Each sheet leaves as a PDF when you tap Save PDF. Until then an unsaved sheet is held in this ' +
-      'browser tab only, and it is cleared when it is saved, discarded or the tab is closed. Nothing is sent anywhere.'));
+    h.appendChild(el('p', 'fine', 'Each sheet leaves as a PDF when you tap Save PDF. Sheets are also held in this browser tab, ' +
+      'so you can get back to them, until you clear them or close the tab. Nothing is sent anywhere.'));
     root.appendChild(h);
     window.scrollTo(0, 0);
   }
@@ -216,7 +245,8 @@
     var st = CORE.newState();
     st.proctor = app.proctor;
     st.date = app.date || todayIso();
-    app.cur = { mod: mod, examLabel: label, form: form, st: st, sig: [], timer: { running: false, start: 0, acc: 0 } };
+    app.cur = { mod: mod, examLabel: label, form: form, st: st, sig: [], timer: { running: false, start: 0, acc: 0 },
+      saved: false, everSaved: false, savedAt: '' };
     app.mod = mod; app.form = form; app.examLabel = label; app.st = st;
     app.dirty = false;
     buildSheet();
@@ -227,7 +257,7 @@
   function resume(d) {
     park();
     app.cur = d; app.mod = d.mod; app.form = d.form; app.examLabel = d.examLabel; app.st = d.st;
-    app.dirty = true;
+    app.dirty = !d.saved;
     var t = app.timer;
     t.running = d.timer.running; t.start = d.timer.start; t.acc = d.timer.acc;
     buildSheet();
@@ -429,7 +459,7 @@
 
     /* top bar */
     var top = el('header', 'top');
-    var kept = app.open.filter(function (d) { return d !== app.cur; }).length;
+    var kept = waiting(false).length;
     var back = el('button', 'ghost', '\u2039 Forms'); back.type = 'button'; back.id = 'back';
     if (kept) back.appendChild(el('span', 'badge', kept + ' unsaved'));
     top.appendChild(back);
@@ -553,13 +583,18 @@
     restore(paper);
 
     app.sig = makeSig(cv, app.cur.sig);
+    saveLabel();
     wire(paper, top);
     refresh();
   }
 
   /* ================= events ================= */
 
-  function touchDirty() { app.dirty = true; keepSoon(); }
+  function touchDirty() { app.dirty = true; saveLabel(); keepSoon(); }
+  function saveLabel() {
+    var t = isSaved() ? 'Save again' : 'Save PDF';
+    ['#save', '#save2'].forEach(function (q) { var b = $(q); if (b && b.textContent !== t) b.textContent = t; });
+  }
 
   function wire(paper, top) {
     var st = app.st, form = app.form;
@@ -929,8 +964,12 @@
     var blob = out.doc.output('blob'), name = out.name, file = null;
     try { file = new File([blob], name, { type: 'application/pdf' }); } catch (err) { file = null; }
     function done() {
-      app.dirty = false; keepNow();
-      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee. A saved sheet is cleared when you leave it.'],
+      var now = new Date(), hh = now.getHours(), mm = now.getMinutes();
+      app.dirty = false;
+      if (app.cur) { app.cur.everSaved = true; app.cur.savedAt = (hh < 10 ? '0' : '') + hh + (mm < 10 ? '0' : '') + mm; }
+      saveLabel(); keepNow();
+      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee. ' +
+        'This sheet stays under Saved sheets on the Forms screen, in case you need to reopen it.'],
         [{ label: 'Stay on this sheet' }, { label: 'Save again', fn: exportPdf }, { label: 'Next trainee', cls: 'primary', fn: nextTrainee }]);
     }
     var touch = (navigator.maxTouchPoints || 0) > 1;
@@ -943,7 +982,7 @@
   }
 
   window.addEventListener('beforeunload', function (e) {
-    if (app.dirty || app.open.some(function (d) { return d !== app.cur; })) { e.preventDefault(); e.returnValue = ''; }
+    if (app.dirty || waiting(false).length) { e.preventDefault(); e.returnValue = ''; }
   });
 
   document.addEventListener('visibilitychange', function () { if (document.hidden) keepNow(); });

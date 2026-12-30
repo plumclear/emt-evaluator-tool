@@ -17,4 +17,4 @@ Rebuild after an edit (needs Node.js):
 
 Copy `dist/index.html` over `EMT Evaluator Tool.html`.
 
-Unsaved sheets are mirrored to the tab's sessionStorage (key `emt-eval-unsaved-v1`) so an accidental reload does not lose them. A sheet leaves that store when Save PDF hands its PDF to the iPad share sheet (or downloads it on a computer) or when it is discarded, and the browser drops the store when the tab closes. Sheets set aside with the Forms button are listed under "Sheets in progress" on the start screen. No localStorage, cookies or IndexedDB, and nothing is sent to a server.
+Sheets are mirrored to the tab's sessionStorage (key `emt-eval-unsaved-v1`), so an accidental reload does not lose them and a sheet whose PDF was already saved can be reopened and saved again. The start screen lists them under "Sheets in progress" (unsaved, or changed since their PDF) and "Saved sheets". A sheet leaves the store when it is discarded or cleared there, and the browser drops the store when the tab closes. No localStorage, cookies or IndexedDB, and nothing is sent to a server.
