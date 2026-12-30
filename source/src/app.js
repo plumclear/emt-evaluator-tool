@@ -430,7 +430,8 @@
     /* top bar */
     var top = el('header', 'top');
     var kept = app.open.filter(function (d) { return d !== app.cur; }).length;
-    var back = el('button', 'ghost', '\u2039 Forms' + (kept ? ' (' + kept + ')' : '')); back.type = 'button'; back.id = 'back';
+    var back = el('button', 'ghost', '\u2039 Forms'); back.type = 'button'; back.id = 'back';
+    if (kept) back.appendChild(el('span', 'badge', kept + ' unsaved'));
     top.appendChild(back);
     var ttl = el('div', 'ttl');
     ttl.appendChild(el('b', '', 'Mod ' + app.mod + ' \u00b7 ' + app.examLabel));
@@ -875,9 +876,14 @@
   /* Leaving never clears an unsaved sheet: it waits under "Sheets in progress". */
   function askLeave() { showHome(); }
   function askNext() {
-    var unsaved = app.dirty;
-    nextTrainee();
-    if (unsaved) toast('The unsaved sheet is kept. Tap Forms to go back to it.');
+    if (!app.dirty) { nextTrainee(); return; }
+    dialog('This sheet is not saved yet', ['Save its PDF before the next trainee.',
+      'Or keep it unsaved and come back to it later: tap Forms, then pick it under Sheets in progress.'],
+      [{ label: 'Stay' },
+       { label: 'Keep it and start next', fn: function () {
+         nextTrainee(); toast('Unsaved sheet kept. Tap Forms to go back to it.');
+       } },
+       { label: 'Save PDF', cls: 'primary', fn: doSave }]);
   }
   function nextTrainee() { openSheet(app.form, app.examLabel); }
 

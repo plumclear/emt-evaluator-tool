@@ -100,13 +100,20 @@ assert.match(await page.textContent('.draft .dgo'), /Mod 2 · Medical/);
 assert.match(await page.textContent('.draft .dgo'), /clock running/);
 // start a second sheet in another mod while the first waits
 await page.click('text="Mod 1"'); await page.click('button.big:has-text("Vital Signs")');
-assert.match(await page.textContent('#back'), /Forms \(1\)/);
+assert.match(await page.textContent('#back'), /1 unsaved/);
 assert.equal(await score(), '0 / 13'); assert.equal(await page.inputValue('input[data-f="trainee"]'), '');
 assert.equal(await page.textContent('#tclock'), '00:00');
 await page.fill('input[data-f="trainee"]', 'Sam Roe');
-await page.click('#next');   // unsaved: kept, new blank sheet opens
+await page.click('#next');   // unsaved: asks first
+assert.match(await page.textContent('.dlg h3'), /not saved yet/);
+await page.click('.dlg >> text="Stay"');
+assert.equal(await page.inputValue('input[data-f="trainee"]'), 'Sam Roe');
+await page.click('#next'); await page.click('.dlg >> text="Save PDF"');   // main choice goes to the save step
+assert.match(await page.textContent('.dlg h3'), /Before you save/);
+await page.click('.dlg >> text="Go back"');
+await page.click('#next'); await page.click('.dlg >> text="Keep it and start next"');
 assert.equal(await page.inputValue('input[data-f="trainee"]'), '');
-assert.match(await page.textContent('#back'), /Forms \(2\)/);
+assert.match(await page.textContent('#back'), /2 unsaved/);
 await page.click('#back');   // untouched blank sheet is dropped
 assert.equal(await page.locator('.draft').count(), 2);
 // back to the first one
@@ -174,7 +181,7 @@ assert.equal(await score(), scBefore);
 const sAfter = await st();
 for (const key of ['trainee', 'chk', 'notes', 'pass', 'proctor', 'date']) assert.deepEqual(sAfter[key], sBefore[key], key);
 assert.equal(await page.inputValue('textarea[data-n="r1"]'), 'Cuff too loose');
-assert.match(await page.textContent('#back'), /Forms \(1\)/);
+assert.match(await page.textContent('#back'), /1 unsaved/);
 await page.click('#back');
 assert.equal(await page.locator('.draft').count(), 2);
 assert.match(await page.textContent('.draft .dgo:has-text("Rita Lo")'), /clock running/);

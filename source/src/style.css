@@ -49,6 +49,7 @@ body.at-home { background: #fff; }
   background: #14213d; color: #fff;
 }
 .top .ghost { background: #24345c; border-color: #3d4f7c; color: #fff; }
+.top .badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 10px; background: #ffd24a; color: #111; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .top .ttl { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.15; }
 .top .ttl b, .top .ttl span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .top .ttl span { font-size: 12px; opacity: 0.85; min-height: 14px; }
