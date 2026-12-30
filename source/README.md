@@ -17,4 +17,4 @@ Rebuild after an edit (needs Node.js):
 
 Copy `dist/index.html` over `EMT Evaluator Tool.html`.
 
-The page stores nothing. Entries live in memory until Save PDF hands the PDF to the iPad share sheet (or downloads it on a computer). Unsaved sheets set aside with the Forms button also stay in memory only, listed under "Sheets in progress" on the start screen, and are gone when the page is closed or reloaded.
+Unsaved sheets are mirrored to the tab's sessionStorage (key `emt-eval-unsaved-v1`) so an accidental reload does not lose them. A sheet leaves that store when Save PDF hands its PDF to the iPad share sheet (or downloads it on a computer) or when it is discarded, and the browser drops the store when the tab closes. Sheets set aside with the Forms button are listed under "Sheets in progress" on the start screen. No localStorage, cookies or IndexedDB, and nothing is sent to a server.

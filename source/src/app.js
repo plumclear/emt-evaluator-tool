@@ -1,6 +1,8 @@
 /* Evaluator check sheet: screen, scoring, clock, signature and PDF hand-off.
-   Nothing typed here is stored by the page. Sheets live in memory only: the one on screen
-   plus any unsaved sheets set aside in app.open. Closing or reloading the page clears them. */
+   Unsaved sheets (the one on screen plus those set aside in app.open) are mirrored to this
+   tab's sessionStorage so an accidental reload does not lose them. A sheet leaves that store
+   when its PDF is saved or it is discarded, and the browser drops the store when the tab closes.
+   Nothing else is stored, and nothing is sent anywhere. */
 (function () {
   'use strict';
   var F = window.EVAL_FORMS, CORE = window.EVAL_CORE, K = CORE.K, PDF = window.EVAL_PDF;
@@ -37,6 +39,62 @@
 
   var root = $('#app');
 
+  /* ================= keeping unsaved sheets across a reload ================= */
+
+  var KEEP = 'emt-eval-unsaved-v1', keepTimer = null;
+  function store() { try { return window.sessionStorage; } catch (e) { return null; } }
+
+  function snap(d, timer, strokes) {
+    var st = {}, k;
+    for (k in d.st) if (k !== 'sig' && k !== 'sigAspect') st[k] = d.st[k];
+    return { mod: d.mod, examLabel: d.examLabel, formId: d.form.id, st: st, sig: strokes, timer: timer };
+  }
+
+  /* Writes the unsaved sheets to the tab's session store, or empties it when there are none. */
+  function keepNow() {
+    clearTimeout(keepTimer); keepTimer = null;
+    var s = store(); if (!s) return;
+    try {
+      var t = app.timer, list = [], onScreen = -1;
+      app.open.forEach(function (d) {
+        if (d === app.cur) return;
+        list.push(snap(d, d.timer, d.sig));
+      });
+      if (app.cur && app.dirty) {
+        onScreen = list.length;
+        list.push(snap(app.cur, { running: t.running, start: t.start, acc: t.acc }, app.sig ? app.sig.strokes() : app.cur.sig));
+      }
+      if (!list.length) { s.removeItem(KEEP); return; }
+      s.setItem(KEEP, JSON.stringify({ cls: app.cls, proctor: app.proctor, date: app.date, onScreen: onScreen, sheets: list }));
+    } catch (e) { /* a full or blocked store only means no reload protection */ }
+  }
+  function keepSoon() { if (!keepTimer) keepTimer = setTimeout(keepNow, 400); }
+
+  /* Reads the kept sheets back after a reload. Returns the one that was on screen, if any. */
+  function keepLoad() {
+    var s = store(), raw = null, back = null;
+    try { raw = s && s.getItem(KEEP); } catch (e) { raw = null; }
+    if (!raw) return null;
+    try {
+      var data = JSON.parse(raw), blank = CORE.newState();
+      if (typeof data.cls === 'string') app.cls = data.cls;
+      if (typeof data.proctor === 'string') app.proctor = data.proctor;
+      if (typeof data.date === 'string') app.date = data.date;
+      (data.sheets || []).forEach(function (x, i) {
+        var form = F.FORMS[x.formId];
+        if (!form || !x.st) return;
+        var st = {}, k;
+        for (k in blank) st[k] = Object.prototype.hasOwnProperty.call(x.st, k) ? x.st[k] : blank[k];
+        var tm = x.timer || {};
+        var d = { mod: x.mod, examLabel: x.examLabel, form: form, st: st, sig: x.sig || [],
+          timer: { running: !!tm.running, start: +tm.start || 0, acc: +tm.acc || 0 } };
+        app.open.push(d);
+        if (i === data.onScreen) back = d;
+      });
+    } catch (e) { app.open = []; back = null; }
+    return back;
+  }
+
   /* ================= start screen ================= */
 
   /* Sets the sheet on screen aside. An unsaved sheet stays in app.open (memory only),
@@ -55,6 +113,7 @@
     }
     t.running = false; t.start = 0; t.acc = 0;
     app.cur = null; app.form = null; app.st = null; app.sig = null; app.dirty = false;
+    keepNow();
   }
 
   function draftMs(d) { return d.timer.acc + (d.timer.running ? Date.now() - d.timer.start : 0); }
@@ -78,6 +137,7 @@
           'It has not been saved as a PDF. Discarding clears it for good.'],
           [{ label: 'Keep' }, { label: 'Discard', cls: 'danger', fn: function () {
             var at = app.open.indexOf(d); if (at >= 0) app.open.splice(at, 1);
+            keepNow();
             showHome();
           } }]);
       });
@@ -100,7 +160,7 @@
     var cl = el('label', 'cls');
     cl.appendChild(el('span', '', 'Class'));
     var ci = el('input'); ci.type = 'text'; ci.value = app.cls; ci.autocomplete = 'off'; ci.setAttribute('autocapitalize', 'characters');
-    ci.addEventListener('input', function () { app.cls = ci.value.trim(); });
+    ci.addEventListener('input', function () { app.cls = ci.value.trim(); keepSoon(); });
     cl.appendChild(ci);
     h.appendChild(cl);
     if (app.open.length) h.appendChild(openList());
@@ -142,8 +202,8 @@
     });
 
     h.appendChild(s1); h.appendChild(s2); h.appendChild(s3);
-    h.appendChild(el('p', 'fine', 'Nothing is stored on this iPad. Each sheet leaves as a PDF when you tap Save PDF. ' +
-      'Unsaved sheets wait here only while this page stays open. Closing or reloading the page clears them.'));
+    h.appendChild(el('p', 'fine', 'Each sheet leaves as a PDF when you tap Save PDF. Until then an unsaved sheet is held in this ' +
+      'browser tab only, and it is cleared when it is saved, discarded or the tab is closed. Nothing is sent anywhere.'));
     root.appendChild(h);
     window.scrollTo(0, 0);
   }
@@ -173,6 +233,7 @@
     buildSheet();
     if (t.running) { clearInterval(t.tick); t.tick = setInterval(showClock, 500); }
     showClock();
+    keepNow();
     window.scrollTo(0, 0);
   }
 
@@ -497,7 +558,7 @@
 
   /* ================= events ================= */
 
-  function touchDirty() { app.dirty = true; }
+  function touchDirty() { app.dirty = true; keepSoon(); }
 
   function wire(paper, top) {
     var st = app.st, form = app.form;
@@ -709,6 +770,7 @@
     var t = app.timer;
     if (t.running) { t.acc += Date.now() - t.start; t.running = false; }
     clearInterval(t.tick); t.tick = null;
+    if (app.st) keepSoon();
     if (reset) {
       t.acc = 0;
       if (app.st && !app.st.timeManual) { app.st.time = ''; var inp = $('input[data-f="time"]'); if (inp) inp.value = ''; }
@@ -756,7 +818,7 @@
       if (!cur) return;
       e.preventDefault(); cur.push(pt(e)); draw();
     });
-    function end() { cur = null; }
+    function end() { if (cur) keepSoon(); cur = null; }
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
     setTimeout(size, 0);
     return {
@@ -861,7 +923,7 @@
     var blob = out.doc.output('blob'), name = out.name, file = null;
     try { file = new File([blob], name, { type: 'application/pdf' }); } catch (err) { file = null; }
     function done() {
-      app.dirty = false;
+      app.dirty = false; keepNow();
       dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee. A saved sheet is cleared when you leave it.'],
         [{ label: 'Stay on this sheet' }, { label: 'Save again', fn: exportPdf }, { label: 'Next trainee', cls: 'primary', fn: nextTrainee }]);
     }
@@ -878,5 +940,10 @@
     if (app.dirty || app.open.some(function (d) { return d !== app.cur; })) { e.preventDefault(); e.returnValue = ''; }
   });
 
-  showHome();
+  document.addEventListener('visibilitychange', function () { if (document.hidden) keepNow(); });
+  window.addEventListener('pagehide', keepNow);
+
+  var back = keepLoad();
+  if (back) { resume(back); toast('Your unsaved sheet is back after the page reloaded.'); }
+  else showHome();
 })();
