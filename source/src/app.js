@@ -1,0 +1,790 @@
+/* Evaluator check sheet: screen, scoring, clock, signature and PDF hand-off.
+   Nothing typed here is stored by the page. It lives in memory until the PDF is saved. */
+(function () {
+  'use strict';
+  var F = window.EVAL_FORMS, CORE = window.EVAL_CORE, K = CORE.K, PDF = window.EVAL_PDF;
+
+  function $(s, root) { return (root || document).querySelector(s); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function rich(parent, t) {
+    CORE.parseRuns(t).forEach(function (r) {
+      if (!r.b && !r.i && !r.u) { parent.appendChild(document.createTextNode(r.t)); return; }
+      var s = el('span', (r.b ? 'b ' : '') + (r.i ? 'i ' : '') + (r.u ? 'u' : ''), r.t);
+      parent.appendChild(s);
+    });
+    return parent;
+  }
+  function todayIso() {
+    var d = new Date(), m = d.getMonth() + 1, day = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+  }
+
+  var app = {
+    cls: 'TC40', mod: null, examLabel: '', form: null, st: null, dirty: false,
+    proctor: '', date: '',
+    timer: { running: false, start: 0, acc: 0, tick: null },
+    sig: null
+  };
+  window.EVAL_APP = app;
+
+  var root = $('#app');
+
+  /* ================= start screen ================= */
+
+  function showHome() {
+    stopTimer(true);
+    app.form = null; app.st = null; app.dirty = false;
+    root.innerHTML = '';
+    document.body.className = 'at-home';
+    var h = el('div', 'home');
+    var logo = el('img', 'hlogo'); logo.src = window.EVAL_LOGO; logo.alt = '';
+    h.appendChild(logo);
+    h.appendChild(el('h1', '', 'EMT Practical Examination'));
+    h.appendChild(el('p', 'sub', 'Evaluator check sheets'));
+
+    var cl = el('label', 'cls');
+    cl.appendChild(el('span', '', 'Class'));
+    var ci = el('input'); ci.type = 'text'; ci.value = app.cls; ci.autocomplete = 'off'; ci.setAttribute('autocapitalize', 'characters');
+    ci.addEventListener('input', function () { app.cls = ci.value.trim(); });
+    cl.appendChild(ci);
+    h.appendChild(cl);
+
+    var s1 = el('div', 'step'); s1.appendChild(el('h2', '', 'Module'));
+    var b1 = el('div', 'btns'); s1.appendChild(b1);
+    var s2 = el('div', 'step'); s2.appendChild(el('h2', '', 'Exam'));
+    var b2 = el('div', 'btns'); s2.appendChild(b2);
+    var s3 = el('div', 'step'); s3.appendChild(el('h2', '', 'Trauma sheet'));
+    var b3 = el('div', 'btns'); s3.appendChild(b3);
+    s2.hidden = true; s3.hidden = true;
+
+    function pick(container, btn) {
+      Array.prototype.forEach.call(container.children, function (c) { c.classList.remove('sel'); });
+      btn.classList.add('sel');
+    }
+
+    F.MODS.forEach(function (m) {
+      var b = el('button', 'big', 'Mod ' + m.mod); b.type = 'button';
+      b.addEventListener('click', function () {
+        pick(b1, b); app.mod = m.mod;
+        b2.innerHTML = ''; b3.innerHTML = ''; s2.hidden = false; s3.hidden = true;
+        m.exams.forEach(function (x) {
+          var e = el('button', 'big', x.label); e.type = 'button';
+          e.addEventListener('click', function () {
+            pick(b2, e);
+            if (x.form) { openSheet(F.FORMS[x.form], x.label); return; }
+            b3.innerHTML = ''; s3.hidden = false;
+            x.pick.forEach(function (p) {
+              var pb = el('button', 'big', p.label); pb.type = 'button';
+              pb.addEventListener('click', function () { openSheet(F.FORMS[p.form], x.label + ' - ' + p.label); });
+              b3.appendChild(pb);
+            });
+          });
+          b2.appendChild(e);
+        });
+      });
+      b1.appendChild(b);
+    });
+
+    h.appendChild(s1); h.appendChild(s2); h.appendChild(s3);
+    h.appendChild(el('p', 'fine', 'Nothing is stored on this page. Each sheet leaves as a PDF when you tap Save PDF.'));
+    root.appendChild(h);
+    window.scrollTo(0, 0);
+  }
+
+  /* ================= sheet ================= */
+
+  function openSheet(form, label) {
+    app.form = form; app.examLabel = label;
+    app.st = CORE.newState();
+    app.st.proctor = app.proctor;
+    app.st.date = app.date || todayIso();
+    app.dirty = false;
+    stopTimer(true);
+    buildSheet();
+    window.scrollTo(0, 0);
+  }
+
+  function check(key, text, lbl, o) {
+    o = o || {};
+    var l = el('label', 'bx' + (o.cls ? ' ' + o.cls : ''));
+    var i = el('input'); i.type = 'checkbox'; i.setAttribute('data-k', key);
+    if (o.x) i.setAttribute('data-x', o.x);
+    if (o.crit) i.setAttribute('data-c', '1');
+    if (o.auto) { i.disabled = true; i.setAttribute('data-auto', '1'); }
+    var s = el('span', 'lb'); rich(s, text);
+    if (lbl) { s.appendChild(document.createTextNode(' ')); s.appendChild(el('span', 'i pl', lbl)); }
+    l.appendChild(i); l.appendChild(s);
+    return l;
+  }
+
+  function noteBtn(id) {
+    var b = el('button', 'nb', '\u270E'); b.type = 'button';
+    b.setAttribute('data-note', id); b.setAttribute('aria-label', 'Add a note');
+    return b;
+  }
+  function noteBox(id) {
+    var d = el('div', 'note'); d.hidden = true; d.setAttribute('data-notebox', id);
+    var t = el('textarea'); t.rows = 1; t.placeholder = 'Note'; t.setAttribute('data-n', id);
+    d.appendChild(t);
+    return d;
+  }
+
+  function itemEl(row, ci, ii, it, x) {
+    var key = K.item(row, ci, ii);
+    var d = el('div', 'it' + (it.field ? ' hasf' : ''));
+    d.appendChild(check(key, it.t, it.lbl, { x: x }));
+    if (it.field) {
+      var f = el('input', 'fv'); f.type = 'text'; f.setAttribute('data-v', key);
+      f.autocomplete = 'off'; f.setAttribute('inputmode', 'text'); f.setAttribute('aria-label', CORE.plain(it.t));
+      d.appendChild(f);
+    }
+    return d;
+  }
+
+  function rowEl(r) {
+    var row, ct;
+    if (r.k === 'sec') {
+      row = el('div', 'row sec');
+      row.appendChild(el('div', 'pp')); row.appendChild(el('div', 'aw0'));
+      row.appendChild(el('div', 'ct', r.t));
+      return row;
+    }
+    if (r.k === 'bar') { row = el('div', 'row bar'); row.appendChild(el('div', 'full', r.t || '\u00a0')); return row; }
+    if (r.k === 'info') { row = el('div', 'row info'); rich(row.appendChild(el('div', 'full')), r.t); return row; }
+
+    row = el('div', 'row ' + r.k); row.setAttribute('data-id', r.id);
+    var pp = el('div', 'pp'), aw;
+    if (CORE.isScored(r)) {
+      pp.textContent = CORE.fmt(r.pts);
+      aw = el('button', 'aw', '0'); aw.type = 'button'; aw.setAttribute('data-aw', r.id);
+      aw.setAttribute('aria-label', 'Points awarded');
+    } else aw = el('div', 'aw0');
+    row.appendChild(pp); row.appendChild(aw);
+    ct = el('div', 'ct'); row.appendChild(ct);
+
+    if (r.k === 'field') {
+      var fl = el('label', 'fline'); fl.appendChild(el('span', '', r.t));
+      var fi = el('input', 'fv wide'); fi.type = 'text'; fi.setAttribute('data-v', K.field(r)); fi.autocomplete = 'off';
+      fl.appendChild(fi); ct.appendChild(fl);
+    } else if (r.k === 'rec') {
+      ct.appendChild(el('div', 'b gt l', r.title));
+      r.lines.forEach(function (ln, li) {
+        var g = el('div', 'g rec');
+        g.style.gridTemplateColumns = 'repeat(' + (ln.items.length + 1) + ', 1fr)';
+        g.appendChild(el('div', 'it b', ln.label));
+        ln.items.forEach(function (t, ii) {
+          var d = el('div', 'it'); d.appendChild(check(K.rec(r, li, ii), t)); g.appendChild(d);
+        });
+        ct.appendChild(g);
+      });
+    } else if (r.k === 'row') {
+      if (!r.boxes) row.classList.add('simple');
+      var tx = el('div', 'tx');
+      String(r.t).split('\n').forEach(function (ln, n) {
+        var d = el('div', n ? 'tl more' : 'tl');
+        if (/^ +/.test(ln)) d.classList.add('ind');
+        rich(d, ln.replace(/^ +/, ''));
+        tx.appendChild(d);
+      });
+      ct.appendChild(tx);
+      if (r.boxes) {
+        var bw = el('div', 'bxs' + (r.inline ? ' inl' : ''));
+        r.boxes.forEach(function (b, j) { bw.appendChild(check(K.box(r, j), b.t, null, { x: r.excl ? r.id : null })); });
+        if (r.inline) { tx.classList.add('inl'); row.classList.add('inlrow'); }
+        ct.appendChild(bw);
+      }
+    } else if (r.k === 'grp') {
+      if (r.title) {
+        var gt = el('div', 'gt ' + (r.titleAlign === 'l' ? 'l' : 'c') + (r.plainTitle ? '' : ' b') +
+          (r.cols.length === 1 && r.titleAlign !== 'l' ? ' shade' : ''));
+        rich(gt, r.title); ct.appendChild(gt);
+      }
+      if (r.cols.length === 2) {
+        var two = el('div', 'two');
+        r.cols.forEach(function (c, ci) {
+          var col = el('div', 'col');
+          var hd = el('div', 'hd');
+          hd.appendChild(el('span', 'b', c.head));
+          if (c.hn) { hd.appendChild(document.createTextNode(' ')); hd.appendChild(el('span', 'i', c.hn)); }
+          if (c.sub) hd.appendChild(el('div', 'i', c.sub));
+          col.appendChild(hd);
+          var g = el('div', 'g');
+          g.style.gridTemplateColumns = 'repeat(' + (c.grid || 1) + ', 1fr)';
+          if (!c.grid) g.classList.add('list');
+          c.items.forEach(function (it, ii) { g.appendChild(itemEl(r, ci, ii, it)); });
+          col.appendChild(g);
+          two.appendChild(col);
+        });
+        ct.appendChild(two);
+      } else {
+        var c0 = r.cols[0], g0 = el('div', 'g');
+        g0.style.gridTemplateColumns = 'repeat(' + (c0.grid || 1) + ', 1fr)';
+        c0.items.forEach(function (it, ii) { g0.appendChild(itemEl(r, 0, ii, it)); });
+        ct.appendChild(g0);
+      }
+    }
+    ct.appendChild(noteBox(r.id));
+    row.appendChild(noteBtn(r.id));
+    return row;
+  }
+
+  function critEl(form) {
+    var wrap = el('div', 'crits');
+    form.crit.forEach(function (tb) {
+      var t = el('div', 'cf');
+      t.appendChild(el('div', 'cft', tb.title));
+      tb.rows.forEach(function (pair) {
+        var pr = el('div', 'cfr');
+        pair.forEach(function (cell) {
+          var cd = el('div', 'cfc');
+          cell.forEach(function (c) {
+            var item = el('div', 'cfi');
+            var line = el('div', 'cfl');
+            if (c.nobox) { var hd = el('div', 'cfh'); rich(hd, c.t); line.appendChild(hd); }
+            else line.appendChild(check(c.id, c.t, c.auto ? '(automatic)' : null, { crit: true, auto: c.auto }));
+            line.appendChild(noteBtn(c.id));
+            item.appendChild(line);
+            (c.sub || []).forEach(function (s, k) {
+              var sd = el('div', c.nobox ? 'cfs flat' : 'cfs');
+              sd.appendChild(check(K.sub(c, k), s, null, { crit: true }));
+              item.appendChild(sd);
+            });
+            if (c.tail) rich(item.appendChild(el('div', 'cftail')), c.tail);
+            item.appendChild(noteBox(c.id));
+            cd.appendChild(item);
+          });
+          pr.appendChild(cd);
+        });
+        t.appendChild(pr);
+      });
+      wrap.appendChild(t);
+    });
+    return wrap;
+  }
+
+  function buildSheet() {
+    var form = app.form, st = app.st;
+    document.body.className = 'at-sheet';
+    root.innerHTML = '';
+
+    /* top bar */
+    var top = el('header', 'top');
+    var back = el('button', 'ghost', '\u2039 Forms'); back.type = 'button'; back.id = 'back';
+    top.appendChild(back);
+    var ttl = el('div', 'ttl');
+    ttl.appendChild(el('b', '', 'Mod ' + app.mod + ' \u00b7 ' + app.examLabel));
+    var who = el('span', '', ''); who.id = 'who'; ttl.appendChild(who);
+    top.appendChild(ttl);
+    var tm = el('div', 'timer');
+    var go = el('button', 'ghost', 'Start'); go.type = 'button'; go.id = 'tgo';
+    var clock = el('span', 'clock', '00:00'); clock.id = 'tclock';
+    tm.appendChild(go); tm.appendChild(clock);
+    if (form.limitMin) tm.appendChild(el('span', 'lim', '/ ' + form.limitMin + ':00'));
+    var rs = el('button', 'ghost sm', '\u21BA'); rs.type = 'button'; rs.id = 'treset'; rs.setAttribute('aria-label', 'Reset clock');
+    tm.appendChild(rs);
+    top.appendChild(tm);
+    var sc = el('div', 'score'); sc.id = 'score';
+    top.appendChild(sc);
+    var save = el('button', 'primary', 'Save PDF'); save.type = 'button'; save.id = 'save';
+    top.appendChild(save);
+    root.appendChild(top);
+
+    /* paper */
+    var paper = el('main', 'paper'); paper.id = 'paper';
+    var head = el('div', 'phead');
+    var lg = el('img', 'plogo'); lg.src = window.EVAL_LOGO; lg.alt = '';
+    head.appendChild(lg);
+    var ht = el('div', 'ptitles');
+    ht.appendChild(el('div', 't1', 'EMT PRACTICAL EXAMINATION'));
+    form.header.forEach(function (h) { ht.appendChild(el('div', 't2', h)); });
+    ht.appendChild(el('div', 't3', form.title));
+    head.appendChild(ht);
+    paper.appendChild(head);
+
+    var idl = el('div', 'idline');
+    var l1 = el('label', 'grow'); l1.appendChild(el('span', '', 'Trainee:'));
+    var i1 = el('input'); i1.type = 'text'; i1.setAttribute('data-f', 'trainee'); i1.autocomplete = 'off'; i1.setAttribute('autocapitalize', 'words');
+    l1.appendChild(i1);
+    var l2 = el('label'); l2.appendChild(el('span', '', 'EID:'));
+    var i2 = el('input'); i2.type = 'text'; i2.setAttribute('data-f', 'eid'); i2.autocomplete = 'off'; i2.setAttribute('inputmode', 'numeric'); i2.size = 9;
+    l2.appendChild(i2);
+    idl.appendChild(l1); idl.appendChild(l2);
+    paper.appendChild(idl);
+
+    var tbl = el('div', 'tbl');
+    var hr = el('div', 'row colhead');
+    hr.appendChild(el('div', 'pp', 'Possible Points')); hr.appendChild(el('div', 'aw0', 'Points Awarded'));
+    hr.appendChild(el('div', 'ct'));
+    tbl.appendChild(hr);
+    form.rows.forEach(function (r) { tbl.appendChild(rowEl(r)); });
+    var tr = el('div', 'row totalrow');
+    tr.appendChild(el('div', 'pp', CORE.fmt(form.total)));
+    var ta = el('div', 'aw0', '0'); ta.id = 'totalaw'; tr.appendChild(ta);
+    tr.appendChild(el('div', 'ct', 'TOTAL POINTS'));
+    tbl.appendChild(tr);
+    paper.appendChild(tbl);
+
+    paper.appendChild(critEl(form));
+    paper.appendChild(el('div', 'elab', 'Please Elaborate on Critical Failure in Notes Section'));
+
+    var fb = el('label', 'fb'); fb.appendChild(el('span', 'b', 'NOTES/CONSTRUCTIVE FEEDBACK:'));
+    var fta = el('textarea'); fta.rows = 4; fta.setAttribute('data-f', 'feedback'); fb.appendChild(fta);
+    paper.appendChild(fb);
+
+    /* closing box */
+    var cb = el('div', 'closing');
+    var c1 = el('div', 'cl');
+    var sn = el('div', 'grp1'); sn.appendChild(el('span', '', 'Scenario Number Tested:'));
+    form.scenarios.forEach(function (n) {
+      var b = el('button', 'pill', String(n)); b.type = 'button'; b.setAttribute('data-scn', n); sn.appendChild(b);
+    });
+    c1.appendChild(sn);
+    var stl = el('label', 'grp1'); stl.appendChild(el('span', '', 'Scenario Time:'));
+    var sti = el('input'); sti.type = 'text'; sti.setAttribute('data-f', 'time'); sti.size = 7; sti.autocomplete = 'off'; sti.placeholder = 'mm:ss';
+    stl.appendChild(sti); c1.appendChild(stl);
+    cb.appendChild(c1);
+
+    var c2 = el('div', 'cl');
+    var ps = el('div', 'grp1'); ps.appendChild(el('span', '', 'Pass:'));
+    ['YES', 'NO'].forEach(function (v) {
+      var b = el('button', 'pill wide', v); b.type = 'button'; b.setAttribute('data-pass', v); ps.appendChild(b);
+    });
+    c2.appendChild(ps);
+    var rt = el('button', 'pill wide', 'RETEST'); rt.type = 'button'; rt.id = 'retest';
+    c2.appendChild(rt);
+    cb.appendChild(c2);
+    var hint = el('div', 'hint'); hint.id = 'hint'; cb.appendChild(hint);
+
+    var c3 = el('div', 'cl');
+    var pl = el('label', 'grp1 grow'); pl.appendChild(el('span', '', 'Exam Proctor:'));
+    var pi = el('input'); pi.type = 'text'; pi.setAttribute('data-f', 'proctor'); pi.autocomplete = 'off'; pi.setAttribute('autocapitalize', 'words');
+    pl.appendChild(pi); c3.appendChild(pl);
+    var dl = el('label', 'grp1'); dl.appendChild(el('span', '', 'Date:'));
+    var di = el('input'); di.type = 'date'; di.setAttribute('data-f', 'date');
+    dl.appendChild(di); c3.appendChild(dl);
+    cb.appendChild(c3);
+
+    var sg = el('div', 'sigwrap');
+    var sgh = el('div', 'sighead'); sgh.appendChild(el('span', '', 'Signature:'));
+    var sgc = el('button', 'ghost sm', 'Clear'); sgc.type = 'button'; sgc.id = 'sigclear'; sgh.appendChild(sgc);
+    sg.appendChild(sgh);
+    var cv = el('canvas', 'sig'); cv.id = 'sig'; sg.appendChild(cv);
+    cb.appendChild(sg);
+
+    var rl = el('label', 'fb'); rl.appendChild(el('span', 'u2', 'Remediation Notes:'));
+    var rta = el('textarea'); rta.rows = 3; rta.setAttribute('data-f', 'remediation'); rl.appendChild(rta);
+    cb.appendChild(rl);
+    paper.appendChild(cb);
+
+    if (form.revised) paper.appendChild(el('div', 'rev', form.revised));
+
+    var act = el('div', 'actions');
+    var nx = el('button', 'ghost', 'Next trainee'); nx.type = 'button'; nx.id = 'next';
+    var sv2 = el('button', 'primary', 'Save PDF'); sv2.type = 'button'; sv2.id = 'save2';
+    act.appendChild(nx); act.appendChild(sv2);
+    paper.appendChild(act);
+    root.appendChild(paper);
+
+    var pop = el('div', 'pop'); pop.id = 'pop'; pop.hidden = true; root.appendChild(pop);
+
+    /* fill kept values */
+    pi.value = st.proctor; di.value = st.date;
+
+    app.sig = makeSig(cv);
+    wire(paper, top);
+    refresh();
+  }
+
+  /* ================= events ================= */
+
+  function touchDirty() { app.dirty = true; }
+
+  function wire(paper, top) {
+    var st = app.st, form = app.form;
+
+    paper.addEventListener('change', function (e) {
+      var t = e.target;
+      if (t.matches('input[type=checkbox]')) {
+        var k = t.getAttribute('data-k'), store = t.hasAttribute('data-c') ? st.crit : st.chk;
+        if (t.checked) store[k] = true; else delete store[k];
+        var x = t.getAttribute('data-x');
+        if (x && t.checked) {
+          Array.prototype.forEach.call(paper.querySelectorAll('input[data-x="' + x + '"]'), function (o) {
+            if (o !== t && o.checked) { o.checked = false; delete st.chk[o.getAttribute('data-k')]; }
+          });
+        }
+        touchDirty(); refresh();
+      }
+    });
+
+    paper.addEventListener('input', function (e) {
+      var t = e.target, f = t.getAttribute('data-f'), v = t.getAttribute('data-v'), n = t.getAttribute('data-n');
+      if (f) {
+        st[f] = t.value;
+        if (f === 'time') st.timeManual = t.value !== '';
+        if (f === 'proctor') app.proctor = t.value;
+        if (f === 'date') app.date = t.value;
+        if (f === 'trainee') $('#who').textContent = t.value;
+      } else if (v) {
+        var was = st.val[v];
+        if (t.value) st.val[v] = t.value; else delete st.val[v];
+        if (!was && t.value) {
+          var box = paper.querySelector('input[type=checkbox][data-k="' + v + '"]');
+          if (box && !box.checked) { box.checked = true; st.chk[v] = true; }
+        }
+      } else if (n) {
+        if (t.value) st.notes[n] = t.value; else delete st.notes[n];
+        grow(t);
+        var nb = paper.querySelector('[data-note="' + n + '"]');
+        if (nb) nb.classList.toggle('has', !!t.value);
+      }
+      if (t.tagName === 'TEXTAREA' && !n) grow(t);
+      touchDirty(); refresh();
+    });
+
+    paper.addEventListener('click', function (e) {
+      var t = e.target;
+      var nb = t.closest('[data-note]');
+      if (nb) {
+        var id = nb.getAttribute('data-note');
+        var box = paper.querySelector('[data-notebox="' + id + '"]');
+        var ta = box.querySelector('textarea');
+        if (box.hidden) { box.hidden = false; ta.focus(); }
+        else if (!ta.value) box.hidden = true;
+        else ta.focus();
+        return;
+      }
+      var aw = t.closest('[data-aw]');
+      if (aw) {
+        var row = byId(aw.getAttribute('data-aw'));
+        if (row.k === 'row' && !row.boxes) toggleSimple(row);
+        else openStepper(row, aw);
+        return;
+      }
+      var scn = t.closest('[data-scn]');
+      if (scn) { var n = +scn.getAttribute('data-scn'); st.scenario = st.scenario === n ? null : n; touchDirty(); refresh(); return; }
+      var pb = t.closest('[data-pass]');
+      if (pb) { var v = pb.getAttribute('data-pass'); st.pass = st.pass === v ? null : v; touchDirty(); refresh(); return; }
+      if (t.closest('#retest')) { st.retest = !st.retest; touchDirty(); refresh(); return; }
+      if (t.closest('#sigclear')) { app.sig.clear(); touchDirty(); return; }
+      if (t.closest('#save2')) { doSave(); return; }
+      if (t.closest('#next')) { askNext(); return; }
+      var simple = t.closest('.row.simple');
+      if (simple && !t.closest('.note') && !t.closest('button') && !t.closest('input')) {
+        toggleSimple(byId(simple.getAttribute('data-id')));
+      }
+    });
+
+    top.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t.closest('#back')) { askLeave(); return; }
+      if (t.closest('#tgo')) { app.timer.running ? stopTimer(false) : startTimer(); return; }
+      if (t.closest('#treset')) {
+        if (elapsed() > 0) dialog('Reset the clock?', ['The clock goes back to 00:00.'],
+          [{ label: 'Cancel' }, { label: 'Reset', cls: 'primary', fn: function () { stopTimer(true); } }]);
+        return;
+      }
+      if (t.closest('#save')) { doSave(); return; }
+    });
+
+    document.addEventListener('pointerdown', closePopOutside, true);
+  }
+
+  function byId(id) {
+    var rows = app.form.rows;
+    for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i];
+    return null;
+  }
+
+  function toggleSimple(row) {
+    var st = app.st;
+    if (st.chk[row.id]) delete st.chk[row.id]; else st.chk[row.id] = true;
+    touchDirty(); refresh();
+  }
+
+  function grow(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = (ta.scrollHeight + 2) + 'px';
+  }
+
+  /* points editor for rows with more than one box */
+  var popRow = null;
+  function openStepper(row, anchor) {
+    var pop = $('#pop'), st = app.st, step = CORE.rowStep(row);
+    popRow = row;
+    function render() {
+      pop.innerHTML = '';
+      var manual = Object.prototype.hasOwnProperty.call(st.over, row.id);
+      var minus = el('button', 'ghost', '\u2212'); minus.type = 'button';
+      var val = el('span', 'pv', CORE.fmt(CORE.rowScore(row, st)) + ' / ' + CORE.fmt(row.pts));
+      var plus = el('button', 'ghost', '+'); plus.type = 'button';
+      var auto = el('button', 'ghost sm', manual ? 'Use boxes' : 'From boxes'); auto.type = 'button'; auto.disabled = !manual;
+      minus.addEventListener('click', function () { set(-step); });
+      plus.addEventListener('click', function () { set(step); });
+      auto.addEventListener('click', function () { delete st.over[row.id]; touchDirty(); refresh(); render(); });
+      pop.appendChild(minus); pop.appendChild(val); pop.appendChild(plus); pop.appendChild(auto);
+    }
+    function set(d) {
+      var v = CORE.round2(Math.min(row.pts, Math.max(0, CORE.rowScore(row, st) + d)));
+      st.over[row.id] = v; touchDirty(); refresh(); render();
+    }
+    render();
+    pop.hidden = false;
+    var r = anchor.getBoundingClientRect();
+    pop.style.top = (r.bottom + window.scrollY + 4) + 'px';
+    pop.style.left = Math.max(6, r.left + window.scrollX) + 'px';
+  }
+  function closePopOutside(e) {
+    var pop = $('#pop');
+    if (!pop || pop.hidden) return;
+    if (e.target.closest('#pop')) return;
+    pop.hidden = true; popRow = null;
+  }
+
+  /* ================= refresh ================= */
+
+  function refresh() {
+    var form = app.form, st = app.st, paper = $('#paper');
+    if (!form || !paper) return;
+    form.rows.forEach(function (r) {
+      if (!CORE.isScored(r)) return;
+      var rowEl = paper.querySelector('.row[data-id="' + r.id + '"]');
+      var aw = rowEl.querySelector('.aw');
+      var s = CORE.rowScore(r, st);
+      aw.textContent = CORE.fmt(s);
+      aw.classList.toggle('on', s > 0);
+      aw.classList.toggle('max', s >= r.pts);
+      aw.classList.toggle('man', Object.prototype.hasOwnProperty.call(st.over, r.id));
+      rowEl.classList.toggle('got', s > 0);
+    });
+    var tot = CORE.total(form, st), ok = tot >= form.pass;
+    $('#totalaw').textContent = CORE.fmt(tot);
+    var sc = $('#score');
+    sc.innerHTML = '';
+    sc.appendChild(el('b', '', CORE.fmt(tot) + ' / ' + CORE.fmt(form.total)));
+    sc.appendChild(el('span', '', 'pass ' + form.pass));
+    sc.classList.toggle('ok', ok);
+
+    Array.prototype.forEach.call(paper.querySelectorAll('input[data-auto]'), function (i) { i.checked = !ok; });
+    Array.prototype.forEach.call(paper.querySelectorAll('[data-scn]'), function (b) {
+      b.classList.toggle('sel', st.scenario === +b.getAttribute('data-scn'));
+    });
+    Array.prototype.forEach.call(paper.querySelectorAll('[data-pass]'), function (b) {
+      b.classList.toggle('sel', st.pass === b.getAttribute('data-pass'));
+    });
+    $('#retest').classList.toggle('sel', !!st.retest);
+
+    var n = CORE.critCount(form, st);
+    var hint = $('#hint');
+    hint.textContent = 'Score ' + CORE.fmt(tot) + ' of ' + CORE.fmt(form.total) + ', pass mark ' + form.pass + '. ' +
+      (n ? n + ' critical fail' + (n > 1 ? 's' : '') + ' marked.' : 'No critical fails marked.');
+    hint.classList.toggle('bad', n > 0);
+  }
+
+  /* ================= clock ================= */
+
+  function elapsed() {
+    var t = app.timer;
+    return t.acc + (t.running ? Date.now() - t.start : 0);
+  }
+  function showClock() {
+    var c = $('#tclock'); if (!c) return;
+    var ms = elapsed(), lim = app.form && app.form.limitMin ? app.form.limitMin * 60000 : 0;
+    c.textContent = CORE.mmss(ms);
+    c.classList.toggle('over', !!lim && ms >= lim);
+    c.classList.toggle('run', app.timer.running);
+    var st = app.st;
+    if (st && !st.timeManual && ms > 0) {
+      st.time = CORE.mmss(ms);
+      var inp = $('input[data-f="time"]'); if (inp && document.activeElement !== inp) inp.value = st.time;
+    }
+    var go = $('#tgo'); if (go) go.textContent = app.timer.running ? 'Stop' : (ms > 0 ? 'Resume' : 'Start');
+  }
+  function startTimer() {
+    var t = app.timer;
+    t.running = true; t.start = Date.now();
+    clearInterval(t.tick); t.tick = setInterval(showClock, 500);
+    touchDirty(); showClock();
+  }
+  function stopTimer(reset) {
+    var t = app.timer;
+    if (t.running) { t.acc += Date.now() - t.start; t.running = false; }
+    clearInterval(t.tick); t.tick = null;
+    if (reset) {
+      t.acc = 0;
+      if (app.st && !app.st.timeManual) { app.st.time = ''; var inp = $('input[data-f="time"]'); if (inp) inp.value = ''; }
+    }
+    showClock();
+  }
+  document.addEventListener('visibilitychange', showClock);
+
+  /* ================= signature ================= */
+
+  function makeSig(cv) {
+    var strokes = [], cur = null, ctx = cv.getContext('2d');
+    function size() {
+      var r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+      if (!r.width) return;
+      cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d);
+      draw();
+    }
+    function draw() {
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      paint(ctx, cv.width, cv.height, (window.devicePixelRatio || 1) * 2.2, 0, 0, 1, 1);
+    }
+    function paint(c, w, h, lw, x0, y0, sw, sh) {
+      c.lineWidth = lw; c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = '#0c2496'; c.fillStyle = '#0c2496';
+      strokes.forEach(function (s) {
+        if (s.length === 1) { c.beginPath(); c.arc((s[0].x - x0) / sw * w, (s[0].y - y0) / sh * h, lw / 2, 0, 6.3); c.fill(); return; }
+        c.beginPath();
+        s.forEach(function (p, i) {
+          var x = (p.x - x0) / sw * w, y = (p.y - y0) / sh * h;
+          if (i) c.lineTo(x, y); else c.moveTo(x, y);
+        });
+        c.stroke();
+      });
+    }
+    function pt(e) {
+      var r = cv.getBoundingClientRect();
+      return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    }
+    cv.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
+      cur = [pt(e)]; strokes.push(cur); draw(); touchDirty();
+    });
+    cv.addEventListener('pointermove', function (e) {
+      if (!cur) return;
+      e.preventDefault(); cur.push(pt(e)); draw();
+    });
+    function end() { cur = null; }
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+    window.addEventListener('resize', size);
+    setTimeout(size, 0);
+    return {
+      resize: size,
+      clear: function () { strokes = []; cur = null; draw(); },
+      empty: function () { return strokes.length === 0; },
+      strokes: function () { return strokes; },
+      /* PNG cropped to the ink, plus its width to height ratio */
+      export: function () {
+        if (!strokes.length) return null;
+        var r = cv.getBoundingClientRect(), asp = (r.width || 600) / (r.height || 120);
+        var x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+        strokes.forEach(function (s) { s.forEach(function (p) {
+          x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+        }); });
+        var px = 0.02, py = 0.06;
+        x0 = Math.max(0, x0 - px); y0 = Math.max(0, y0 - py); x1 = Math.min(1, x1 + px); y1 = Math.min(1, y1 + py);
+        var sw = Math.max(0.05, x1 - x0), sh = Math.max(0.2, y1 - y0);
+        var H = 160, W = Math.round(H * (sw * asp) / sh);
+        W = Math.max(80, Math.min(1200, W));
+        var off = document.createElement('canvas'); off.width = W; off.height = H;
+        paint(off.getContext('2d'), W, H, 4.5, x0, y0, sw, sh);
+        return { data: off.toDataURL('image/png'), aspect: W / H };
+      }
+    };
+  }
+
+  /* ================= dialogs ================= */
+
+  function dialog(title, lines, buttons) {
+    closeDialog();
+    var ov = el('div', 'ov'); ov.id = 'ov';
+    var d = el('div', 'dlg');
+    d.appendChild(el('h3', '', title));
+    (lines || []).forEach(function (l) { d.appendChild(el('p', '', l)); });
+    var bs = el('div', 'dbtns');
+    buttons.forEach(function (b) {
+      var x = el('button', b.cls || 'ghost', b.label); x.type = 'button';
+      x.addEventListener('click', function () { closeDialog(); if (b.fn) b.fn(); });
+      bs.appendChild(x);
+    });
+    d.appendChild(bs); ov.appendChild(d); document.body.appendChild(ov);
+  }
+  function closeDialog() { var o = $('#ov'); if (o) o.remove(); }
+
+  function toast(msg) {
+    var t = el('div', 'toast', msg);
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, 3500);
+  }
+
+  function askLeave() {
+    if (!app.dirty) { showHome(); return; }
+    dialog('Leave this sheet?', ['This sheet has not been saved as a PDF. Leaving clears it.'],
+      [{ label: 'Stay' }, { label: 'Leave and clear', cls: 'danger', fn: showHome }]);
+  }
+  function askNext() {
+    if (!app.dirty) { nextTrainee(); return; }
+    dialog('Start the next trainee?', ['This sheet has not been saved as a PDF. Starting the next trainee clears it.'],
+      [{ label: 'Stay' }, { label: 'Clear and start next', cls: 'danger', fn: nextTrainee }]);
+  }
+  function nextTrainee() { openSheet(app.form, app.examLabel); }
+
+  /* ================= save ================= */
+
+  function doSave() {
+    var st = app.st, miss = [];
+    if (!st.trainee.trim()) miss.push('Trainee name is blank.');
+    if (!st.eid.trim()) miss.push('EID is blank.');
+    if (st.scenario == null) miss.push('No scenario number is picked.');
+    if (!st.pass && !st.retest) miss.push('Pass YES or NO is not marked.');
+    if (!st.proctor.trim()) miss.push('Exam proctor is blank.');
+    if (app.sig.empty()) miss.push('The sheet is not signed.');
+    if (app.timer.running) miss.push('The clock is still running.');
+    if (miss.length) {
+      dialog('Before you save', miss, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'primary', fn: exportPdf }]);
+    } else exportPdf();
+  }
+
+  function makePdf() {
+    var st = app.st;
+    if (!st.date) st.date = todayIso();
+    var s = app.sig ? app.sig.export() : null;
+    st.sig = s ? s.data : null; st.sigAspect = s ? s.aspect : 4;
+    var doc = PDF.build(app.form, st, { logo: window.EVAL_LOGO });
+    var name = PDF.fileName(app.form, st, { cls: app.cls, mod: app.mod });
+    return { doc: doc, name: name };
+  }
+  app.makePdf = makePdf;
+
+  function download(blob, name) {
+    var a = document.createElement('a');
+    var url = URL.createObjectURL(blob);
+    a.href = url; a.download = name; a.style.display = 'none';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 4000);
+  }
+
+  function exportPdf() {
+    var out;
+    try { out = makePdf(); }
+    catch (err) { dialog('The PDF could not be made', [String(err && err.message || err)], [{ label: 'OK' }]); return; }
+    var blob = out.doc.output('blob'), name = out.name, file = null;
+    try { file = new File([blob], name, { type: 'application/pdf' }); } catch (err) { file = null; }
+    function done() {
+      app.dirty = false;
+      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee.'],
+        [{ label: 'Stay on this sheet' }, { label: 'Save again', fn: exportPdf }, { label: 'Next trainee', cls: 'primary', fn: nextTrainee }]);
+    }
+    var touch = (navigator.maxTouchPoints || 0) > 1;
+    if (touch && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file] }).then(done, function (err) {
+        if (err && err.name === 'AbortError') toast('Not saved. The share sheet was closed.');
+        else { download(blob, name); done(); }
+      });
+    } else { download(blob, name); done(); }
+  }
+
+  window.addEventListener('beforeunload', function (e) {
+    if (app.dirty) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  showHome();
+})();
