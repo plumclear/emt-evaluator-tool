@@ -17,4 +17,4 @@ Rebuild after an edit (needs Node.js):
 
 Copy `dist/index.html` over `EMT Evaluator Tool.html`.
 
-The page stores nothing. Entries live in memory until Save PDF hands the PDF to the iPad share sheet (or downloads it on a computer).
+The page stores nothing. Entries live in memory until Save PDF hands the PDF to the iPad share sheet (or downloads it on a computer). Unsaved sheets set aside with the Forms button also stay in memory only, listed under "Sheets in progress" on the start screen, and are gone when the page is closed or reloaded.

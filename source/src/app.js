@@ -1,5 +1,6 @@
 /* Evaluator check sheet: screen, scoring, clock, signature and PDF hand-off.
-   Nothing typed here is stored by the page. It lives in memory until the PDF is saved. */
+   Nothing typed here is stored by the page. Sheets live in memory only: the one on screen
+   plus any unsaved sheets set aside in app.open. Closing or reloading the page clears them. */
 (function () {
   'use strict';
   var F = window.EVAL_FORMS, CORE = window.EVAL_CORE, K = CORE.K, PDF = window.EVAL_PDF;
@@ -26,6 +27,8 @@
 
   var app = {
     cls: 'TC40', mod: null, examLabel: '', form: null, st: null, dirty: false,
+    cur: null,   /* the sheet on screen: { mod, examLabel, form, st, sig, timer } */
+    open: [],    /* unsaved sheets set aside, in memory only */
     proctor: '', date: '',
     timer: { running: false, start: 0, acc: 0, tick: null },
     sig: null
@@ -36,9 +39,56 @@
 
   /* ================= start screen ================= */
 
+  /* Sets the sheet on screen aside. An unsaved sheet stays in app.open (memory only),
+     a saved or untouched one is dropped. Its clock keeps its state. */
+  function park() {
+    var d = app.cur, t = app.timer;
+    clearInterval(t.tick); t.tick = null;
+    if (d) {
+      var at = app.open.indexOf(d);
+      if (app.dirty) {
+        d.sig = app.sig ? app.sig.strokes() : [];
+        d.timer = { running: t.running, start: t.start, acc: t.acc };
+        if (!t.running && !d.st.timeManual && t.acc > 0) d.st.time = CORE.mmss(t.acc);
+        if (at < 0) app.open.push(d);
+      } else if (at >= 0) app.open.splice(at, 1);
+    }
+    t.running = false; t.start = 0; t.acc = 0;
+    app.cur = null; app.form = null; app.st = null; app.sig = null; app.dirty = false;
+  }
+
+  function draftMs(d) { return d.timer.acc + (d.timer.running ? Date.now() - d.timer.start : 0); }
+
+  function openList() {
+    var box = el('div', 'step drafts');
+    box.appendChild(el('h2', '', 'Sheets in progress'));
+    app.open.forEach(function (d) {
+      var row = el('div', 'draft');
+      var go = el('button', 'dgo'); go.type = 'button';
+      go.appendChild(el('b', '', d.st.trainee.trim() || 'No name yet'));
+      var bits = ['Mod ' + d.mod + ' \u00b7 ' + d.examLabel,
+        CORE.fmt(CORE.total(d.form, d.st)) + ' / ' + CORE.fmt(d.form.total)];
+      if (d.timer.running) bits.push('clock running');
+      else if (draftMs(d) > 0) bits.push('clock ' + CORE.mmss(draftMs(d)));
+      go.appendChild(el('span', '', bits.join(' \u00b7 ')));
+      go.addEventListener('click', function () { resume(d); });
+      var x = el('button', 'ghost sm', 'Discard'); x.type = 'button';
+      x.addEventListener('click', function () {
+        dialog('Discard this sheet?', [(d.st.trainee.trim() || 'No name yet') + ', Mod ' + d.mod + ' ' + d.examLabel + '.',
+          'It has not been saved as a PDF. Discarding clears it for good.'],
+          [{ label: 'Keep' }, { label: 'Discard', cls: 'danger', fn: function () {
+            var at = app.open.indexOf(d); if (at >= 0) app.open.splice(at, 1);
+            showHome();
+          } }]);
+      });
+      row.appendChild(go); row.appendChild(x);
+      box.appendChild(row);
+    });
+    return box;
+  }
+
   function showHome() {
-    stopTimer(true);
-    app.form = null; app.st = null; app.dirty = false;
+    park();
     root.innerHTML = '';
     document.body.className = 'at-home';
     var h = el('div', 'home');
@@ -53,6 +103,7 @@
     ci.addEventListener('input', function () { app.cls = ci.value.trim(); });
     cl.appendChild(ci);
     h.appendChild(cl);
+    if (app.open.length) h.appendChild(openList());
 
     var s1 = el('div', 'step'); s1.appendChild(el('h2', '', 'Module'));
     var b1 = el('div', 'btns'); s1.appendChild(b1);
@@ -91,7 +142,8 @@
     });
 
     h.appendChild(s1); h.appendChild(s2); h.appendChild(s3);
-    h.appendChild(el('p', 'fine', 'Nothing is stored on this page. Each sheet leaves as a PDF when you tap Save PDF.'));
+    h.appendChild(el('p', 'fine', 'Nothing is stored on this iPad. Each sheet leaves as a PDF when you tap Save PDF. ' +
+      'Unsaved sheets wait here only while this page stays open. Closing or reloading the page clears them.'));
     root.appendChild(h);
     window.scrollTo(0, 0);
   }
@@ -99,14 +151,56 @@
   /* ================= sheet ================= */
 
   function openSheet(form, label) {
-    app.form = form; app.examLabel = label;
-    app.st = CORE.newState();
-    app.st.proctor = app.proctor;
-    app.st.date = app.date || todayIso();
+    var mod = app.mod;
+    park();
+    var st = CORE.newState();
+    st.proctor = app.proctor;
+    st.date = app.date || todayIso();
+    app.cur = { mod: mod, examLabel: label, form: form, st: st, sig: [], timer: { running: false, start: 0, acc: 0 } };
+    app.mod = mod; app.form = form; app.examLabel = label; app.st = st;
     app.dirty = false;
-    stopTimer(true);
     buildSheet();
     window.scrollTo(0, 0);
+  }
+
+  /* Brings a sheet that was set aside back on screen, as it was left. */
+  function resume(d) {
+    park();
+    app.cur = d; app.mod = d.mod; app.form = d.form; app.examLabel = d.examLabel; app.st = d.st;
+    app.dirty = true;
+    var t = app.timer;
+    t.running = d.timer.running; t.start = d.timer.start; t.acc = d.timer.acc;
+    buildSheet();
+    if (t.running) { clearInterval(t.tick); t.tick = setInterval(showClock, 500); }
+    showClock();
+    window.scrollTo(0, 0);
+  }
+
+  /* Puts the values held in memory back into a freshly built sheet. */
+  function restore(paper) {
+    var st = app.st;
+    Array.prototype.forEach.call(paper.querySelectorAll('input[type=checkbox][data-k]'), function (i) {
+      if (i.hasAttribute('data-auto')) return;
+      var store = i.hasAttribute('data-c') ? st.crit : st.chk;
+      i.checked = !!store[i.getAttribute('data-k')];
+    });
+    Array.prototype.forEach.call(paper.querySelectorAll('[data-v]'), function (i) {
+      i.value = st.val[i.getAttribute('data-v')] || '';
+    });
+    Array.prototype.forEach.call(paper.querySelectorAll('[data-f]'), function (i) {
+      var v = st[i.getAttribute('data-f')];
+      i.value = v == null ? '' : v;
+      if (i.tagName === 'TEXTAREA' && i.value) grow(i);
+    });
+    Array.prototype.forEach.call(paper.querySelectorAll('textarea[data-n]'), function (t) {
+      var id = t.getAttribute('data-n'), v = st.notes[id];
+      if (!v) return;
+      t.value = v;
+      paper.querySelector('[data-notebox="' + id + '"]').hidden = false;
+      var nb = paper.querySelector('[data-note="' + id + '"]'); if (nb) nb.classList.add('has');
+      grow(t);
+    });
+    $('#who').textContent = st.trainee;
   }
 
   function check(key, text, lbl, o) {
@@ -274,7 +368,8 @@
 
     /* top bar */
     var top = el('header', 'top');
-    var back = el('button', 'ghost', '\u2039 Forms'); back.type = 'button'; back.id = 'back';
+    var kept = app.open.filter(function (d) { return d !== app.cur; }).length;
+    var back = el('button', 'ghost', '\u2039 Forms' + (kept ? ' (' + kept + ')' : '')); back.type = 'button'; back.id = 'back';
     top.appendChild(back);
     var ttl = el('div', 'ttl');
     ttl.appendChild(el('b', '', 'Mod ' + app.mod + ' \u00b7 ' + app.examLabel));
@@ -393,9 +488,9 @@
     var pop = el('div', 'pop'); pop.id = 'pop'; pop.hidden = true; root.appendChild(pop);
 
     /* fill kept values */
-    pi.value = st.proctor; di.value = st.date;
+    restore(paper);
 
-    app.sig = makeSig(cv);
+    app.sig = makeSig(cv, app.cur.sig);
     wire(paper, top);
     refresh();
   }
@@ -491,8 +586,6 @@
       }
       if (t.closest('#save')) { doSave(); return; }
     });
-
-    document.addEventListener('pointerdown', closePopOutside, true);
   }
 
   function byId(id) {
@@ -545,6 +638,7 @@
     if (e.target.closest('#pop')) return;
     pop.hidden = true; popRow = null;
   }
+  document.addEventListener('pointerdown', closePopOutside, true);
 
   /* ================= refresh ================= */
 
@@ -625,8 +719,8 @@
 
   /* ================= signature ================= */
 
-  function makeSig(cv) {
-    var strokes = [], cur = null, ctx = cv.getContext('2d');
+  function makeSig(cv, kept) {
+    var strokes = kept || [], cur = null, ctx = cv.getContext('2d');
     function size() {
       var r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
       if (!r.width) return;
@@ -664,7 +758,6 @@
     });
     function end() { cur = null; }
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
-    window.addEventListener('resize', size);
     setTimeout(size, 0);
     return {
       resize: size,
@@ -691,6 +784,8 @@
     };
   }
 
+  window.addEventListener('resize', function () { if (app.sig) app.sig.resize(); });
+
   /* ================= dialogs ================= */
 
   function dialog(title, lines, buttons) {
@@ -715,15 +810,12 @@
     setTimeout(function () { t.remove(); }, 3500);
   }
 
-  function askLeave() {
-    if (!app.dirty) { showHome(); return; }
-    dialog('Leave this sheet?', ['This sheet has not been saved as a PDF. Leaving clears it.'],
-      [{ label: 'Stay' }, { label: 'Leave and clear', cls: 'danger', fn: showHome }]);
-  }
+  /* Leaving never clears an unsaved sheet: it waits under "Sheets in progress". */
+  function askLeave() { showHome(); }
   function askNext() {
-    if (!app.dirty) { nextTrainee(); return; }
-    dialog('Start the next trainee?', ['This sheet has not been saved as a PDF. Starting the next trainee clears it.'],
-      [{ label: 'Stay' }, { label: 'Clear and start next', cls: 'danger', fn: nextTrainee }]);
+    var unsaved = app.dirty;
+    nextTrainee();
+    if (unsaved) toast('The unsaved sheet is kept. Tap Forms to go back to it.');
   }
   function nextTrainee() { openSheet(app.form, app.examLabel); }
 
@@ -770,7 +862,7 @@
     try { file = new File([blob], name, { type: 'application/pdf' }); } catch (err) { file = null; }
     function done() {
       app.dirty = false;
-      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee.'],
+      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee. A saved sheet is cleared when you leave it.'],
         [{ label: 'Stay on this sheet' }, { label: 'Save again', fn: exportPdf }, { label: 'Next trainee', cls: 'primary', fn: nextTrainee }]);
     }
     var touch = (navigator.maxTouchPoints || 0) > 1;
@@ -783,7 +875,7 @@
   }
 
   window.addEventListener('beforeunload', function (e) {
-    if (app.dirty) { e.preventDefault(); e.returnValue = ''; }
+    if (app.dirty || app.open.some(function (d) { return d !== app.cur; })) { e.preventDefault(); e.returnValue = ''; }
   });
 
   showHome();

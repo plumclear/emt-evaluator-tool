@@ -72,11 +72,80 @@ await page.click('#save'); await page.click('.dlg >> text="Save anyway"');
 await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
 console.log('shared:', await page.evaluate(() => window.__shared));
 await page.click('.dlg >> text="Stay on this sheet"');
-// leaving a changed sheet asks first
-await page.click('.row[data-id="r1"] .tx'); await page.click('#back');
-assert.match(await page.textContent('.dlg h3'), /Leave this sheet/);
-await page.click('.dlg >> text="Leave and clear"');
+// leaving a saved sheet drops it: no list on the start screen
+await page.click('#back');
 assert.equal(await page.locator('.home').isVisible(), true);
+assert.equal(await page.locator('.drafts').count(), 0);
+
+// an unsaved sheet is kept when leaving, and comes back as it was
+await page.click('text="Mod 2"'); await page.click('button.big:has-text("Medical")');
+await page.fill('input[data-f="trainee"]', 'Jane Doe'); await page.fill('input[data-f="eid"]', '12345');
+await page.click('.row[data-id="r1"] .tx');
+await page.click('input[data-k="r12.b1"]');
+const vit2 = await page.evaluate(() => window.EVAL_APP.form.rows.find(r => r.k === 'grp' && r.cols[0].items[0].field).id);
+await page.fill(`input[data-v="${vit2}.c0.i0"]`, '118/76');
+await page.click('[data-note="r2"]'); await page.fill('textarea[data-n="r2"]', 'Slow to glove up');
+await page.fill('textarea[data-f="feedback"]', 'Good scene control.');
+const critKey = await page.evaluate(() => document.querySelector('.crits input[data-c]:not([data-auto])').getAttribute('data-k'));
+await page.click(`.crits input[data-k="${critKey}"]`);
+await page.click('[data-scn="3"]'); await page.click('[data-pass="NO"]');
+const box = await page.locator('#sig').boundingBox();
+await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down(); await page.mouse.move(box.x + 140, box.y + 60, { steps: 5 }); await page.mouse.up();
+await page.click('#tgo'); await page.waitForTimeout(1200);
+const before = await st(); const scoreBefore = await score();
+await page.click('#back');
+assert.equal(await page.locator('.dlg').count(), 0);
+assert.match(await page.textContent('.draft .dgo'), /Jane Doe/);
+assert.match(await page.textContent('.draft .dgo'), /Mod 2 · Medical/);
+assert.match(await page.textContent('.draft .dgo'), /clock running/);
+// start a second sheet in another mod while the first waits
+await page.click('text="Mod 1"'); await page.click('button.big:has-text("Vital Signs")');
+assert.match(await page.textContent('#back'), /Forms \(1\)/);
+assert.equal(await score(), '0 / 13'); assert.equal(await page.inputValue('input[data-f="trainee"]'), '');
+assert.equal(await page.textContent('#tclock'), '00:00');
+await page.fill('input[data-f="trainee"]', 'Sam Roe');
+await page.click('#next');   // unsaved: kept, new blank sheet opens
+assert.equal(await page.inputValue('input[data-f="trainee"]'), '');
+assert.match(await page.textContent('#back'), /Forms \(2\)/);
+await page.click('#back');   // untouched blank sheet is dropped
+assert.equal(await page.locator('.draft').count(), 2);
+// back to the first one
+await page.click('.draft .dgo:has-text("Jane Doe")');
+assert.match(await page.textContent('.top .ttl b'), /Mod 2 · Medical/);
+const after = await st();
+for (const k of ['trainee', 'eid', 'chk', 'val', 'notes', 'crit', 'over', 'feedback', 'scenario', 'pass', 'proctor', 'date']) assert.deepEqual(after[k], before[k], k);
+assert.equal(await score(), scoreBefore);
+assert.equal(await page.inputValue('input[data-f="trainee"]'), 'Jane Doe');
+assert.equal(await page.textContent('#who'), 'Jane Doe');
+assert.equal(await page.locator('input[data-k="r12.b1"]').isChecked(), true);
+assert.equal(await page.locator(`.crits input[data-k="${critKey}"]`).isChecked(), true);
+assert.equal(await page.inputValue(`input[data-v="${vit2}.c0.i0"]`), '118/76');
+assert.equal(await page.inputValue('textarea[data-n="r2"]'), 'Slow to glove up');
+assert.equal(await page.locator('[data-notebox="r2"]').isVisible(), true);
+assert.equal(await page.inputValue('textarea[data-f="feedback"]'), 'Good scene control.');
+assert.equal(await page.locator('[data-scn="3"].sel').count(), 1);
+assert.equal(await page.locator('[data-pass="NO"].sel').count(), 1);
+assert.equal(await page.evaluate(() => window.EVAL_APP.sig.empty()), false);
+assert.equal(await page.evaluate(() => window.EVAL_APP.timer.running), true);
+const clk = await page.textContent('#tclock'); assert.notEqual(clk, '00:00');
+await page.click('#tgo');
+// its PDF still builds with the kept signature, then leaving clears it
+const pdfInfo = await page.evaluate(() => { const o = window.EVAL_APP.makePdf(); return { name: o.name, pages: o.doc.getNumberOfPages(), sig: !!window.EVAL_APP.st.sig }; });
+console.log('resumed pdf:', pdfInfo, 'clock', clk);
+assert.equal(pdfInfo.sig, true);
+await page.click('#save'); await page.waitForSelector('.dlg'); 
+if (await page.locator('.dlg >> text="Save anyway"').count()) await page.click('.dlg >> text="Save anyway"');
+await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
+await page.click('.dlg >> text="Stay on this sheet"');
+await page.click('#back');
+assert.equal(await page.locator('.draft').count(), 1);
+assert.match(await page.textContent('.draft .dgo'), /Sam Roe/);
+// discard asks first
+await page.click('.draft >> text="Discard"');
+assert.match(await page.textContent('.dlg h3'), /Discard this sheet/);
+await page.click('.dlg >> text="Keep"'); assert.equal(await page.locator('.draft').count(), 1);
+await page.click('.draft >> text="Discard"'); await page.click('.dlg .danger');
+assert.equal(await page.locator('.drafts').count(), 0);
 // nothing stored by the page
 const stored = await page.evaluate(async () => ({ ls: localStorage.length, ss: sessionStorage.length, ck: document.cookie, idb: (indexedDB.databases ? (await indexedDB.databases()).length : 0) }));
 console.log('storage:', stored);
