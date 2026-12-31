@@ -1,6 +1,8 @@
-/* Relay between the evaluator page and the county Power Automate flow.
-   The flow address and the evaluator code live in Cloudflare as secrets (FLOW_URL, UPLOAD_CODE),
-   so neither is ever in the page. A PDF passes through here in memory and is not kept or logged.
+/* Cloudflare Worker for the evaluator tool.
+   It serves the page from public/ and answers /api/save, the relay between the page and the
+   county Power Automate flow. The flow address and the evaluator code live in Cloudflare as
+   secrets (FLOW_URL, UPLOAD_CODE), so neither is ever in the page. A PDF passes through here in
+   memory and is not kept or logged.
 
    GET  /api/save                      -> { configured: true|false }
    POST /api/save { code, check:true } -> { ok } (checks the evaluator code only)
@@ -27,11 +29,7 @@ function cleanName(name) {
   return n;
 }
 
-export async function onRequestGet({ env }) {
-  return reply(200, { configured: configured(env) });
-}
-
-export async function onRequestPost({ request, env }) {
+async function save(request, env) {
   if (!configured(env)) return reply(503, { ok: false, error: 'not_configured' });
   const sent = +request.headers.get('content-length') || 0;
   if (sent > MAX_B64 + 4096) return reply(413, { ok: false, error: 'too_large' });
@@ -59,3 +57,16 @@ export async function onRequestPost({ request, env }) {
   if (res.status >= 200 && res.status < 300) return reply(200, { ok: true, fileName });
   return reply(502, { ok: false, error: 'flow_failed', status: res.status });
 }
+
+export default {
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname.replace(/\/+$/, '');
+    if (path === '/api/save') {
+      if (request.method === 'GET') return reply(200, { configured: configured(env) });
+      if (request.method === 'POST') return save(request, env);
+      return reply(405, { ok: false, error: 'method_not_allowed' });
+    }
+    if (path === '/api' || path.startsWith('/api/')) return reply(404, { ok: false, error: 'not_found' });
+    return env.ASSETS.fetch(request);
+  }
+};

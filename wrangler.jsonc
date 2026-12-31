@@ -1,0 +1,15 @@
+{
+  // Cloudflare Worker "emt-evaluator-tool": serves public/ and runs worker/index.js for /api/*.
+  // The custom domain and the two secrets (FLOW_URL, UPLOAD_CODE) are set in the Cloudflare
+  // dashboard, not here, so a deploy leaves them alone.
+  "name": "emt-evaluator-tool",
+  "main": "./worker/index.js",
+  "compatibility_date": "2026-12-17",
+  "keep_vars": true,
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api", "/api/*"]
+  }
+}
