@@ -4,6 +4,10 @@
    secrets (FLOW_URL, UPLOAD_CODE), so neither is ever in the page. A PDF passes through here in
    memory and is not kept or logged.
 
+   Without FLOW_URL the relay can instead email the PDF as an attachment (Cloudflare Email
+   Sending, binding EMAIL) from MAIL_FROM to MAIL_TO, both secrets. A flow on the mailbox then
+   files the attachment.
+
    GET  /api/save                      -> { configured: true|false }
    POST /api/save { code, check:true } -> { ok } (checks the evaluator code only)
    POST /api/save { code, fileName, pdfBase64 } -> { ok } once the flow has filed the PDF */
@@ -12,7 +16,8 @@ const MAX_B64 = 6 * 1024 * 1024;          // about 4.5 MB of PDF; a sheet is und
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 
 function reply(status, body) { return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS }); }
-function configured(env) { return !!(env && env.FLOW_URL && env.UPLOAD_CODE); }
+function mailReady(env) { return !!(env && env.EMAIL && env.MAIL_TO && env.MAIL_FROM); }
+function configured(env) { return !!(env && env.UPLOAD_CODE && (env.FLOW_URL || mailReady(env))); }
 
 /* Compares without stopping at the first different character. */
 function sameText(a, b) {
@@ -46,6 +51,7 @@ async function save(request, env) {
   if (typeof pdf !== 'string' || pdf.length > MAX_B64 || !/^JVBERi0[A-Za-z0-9+/]+={0,2}$/.test(pdf)) {
     return reply(400, { ok: false, error: 'not_a_pdf' });
   }
+  if (!env.FLOW_URL) return mail(env, fileName, pdf);
   let res;
   try {
     res = await fetch(env.FLOW_URL, {
@@ -56,6 +62,22 @@ async function save(request, env) {
   } catch (e) { return reply(502, { ok: false, error: 'flow_unreachable' }); }
   if (res.status >= 200 && res.status < 300) return reply(200, { ok: true, fileName });
   return reply(502, { ok: false, error: 'flow_failed', status: res.status });
+}
+
+/* Emails the PDF. Only the error code goes back, never the message, which can name addresses. */
+async function mail(env, fileName, pdf) {
+  try {
+    await env.EMAIL.send({
+      to: String(env.MAIL_TO).trim(),
+      from: String(env.MAIL_FROM).trim(),
+      subject: 'EMT evaluation PDF: ' + fileName,
+      text: 'Evaluation sheet attached: ' + fileName,
+      attachments: [{ content: pdf, filename: fileName, type: 'application/pdf', disposition: 'attachment' }]
+    });
+  } catch (e) {
+    return reply(502, { ok: false, error: 'mail_failed', code: (e && typeof e.code === 'string') ? e.code : null });
+  }
+  return reply(200, { ok: true, fileName, via: 'mail' });
 }
 
 export default {

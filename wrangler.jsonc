@@ -7,6 +7,9 @@
   "compatibility_date": "2026-12-17",
   "keep_vars": true,
   "observability": { "enabled": true },
+  // Email Sending: needs plumnorth.com onboarded in Cloudflare Email Service and the receiving
+  // address verified there. MAIL_TO and MAIL_FROM are Secrets in the dashboard.
+  "send_email": [{ "name": "EMAIL" }],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

@@ -38,4 +38,25 @@ assert.equal((await call('GET', '/api/save/', {})).status, 200);
 assert.equal((await call('PUT', '/api/save', env)).status, 405);
 assert.equal((await call('GET', '/api/other', env)).status, 404);
 assert.equal((await call('GET', '/api', env)).status, 404);
+// Email route: used when there is no FLOW_URL
+let sent = [];
+const EMAIL = { send: async (m) => { sent.push(m); return { messageId: 'm1' }; } };
+const menv = { UPLOAD_CODE: 'medic-2027', EMAIL, MAIL_TO: 'records@county.example', MAIL_FROM: 'evals@site.example' };
+assert.deepEqual(await (await onRequestGet({ env: menv })).json(), { configured: true });
+assert.deepEqual(await (await onRequestGet({ env: { UPLOAD_CODE: 'x', EMAIL } })).json(), { configured: false });
+assert.equal((await post({ code: 'wrong', fileName: 'a.pdf', pdfBase64: pdf }, menv)).status, 401);
+assert.equal(sent.length, 0);
+globalThis.fetch = async () => { throw new Error('the flow must not be called on the email route'); };
+r = await post({ code: 'medic-2027', fileName: 'Jane/Doe sheet.pdf', pdfBase64: pdf }, menv);
+assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, fileName: 'Jane Doe sheet.pdf', via: 'mail' });
+assert.equal(sent.length, 1); assert.equal(sent[0].to, menv.MAIL_TO); assert.equal(sent[0].from, menv.MAIL_FROM);
+assert.deepEqual(sent[0].attachments, [{ content: pdf, filename: 'Jane Doe sheet.pdf', type: 'application/pdf', disposition: 'attachment' }]);
+assert.ok(sent[0].subject.includes('Jane Doe sheet.pdf') && sent[0].text);
+const failing = { ...menv, EMAIL: { send: async () => { const e = new Error('cannot send to records@county.example'); e.code = 'E_RECIPIENT_PLAN_RESTRICTED'; throw e; } } };
+r = await post({ code: 'medic-2027', fileName: 'a.pdf', pdfBase64: pdf }, failing);
+assert.equal(r.status, 502); const fb = await r.text(); assert.equal(fb.includes('county.example'), false); assert.equal(JSON.parse(fb).code, 'E_RECIPIENT_PLAN_RESTRICTED');
+// With both set, the flow wins
+calls = []; sent = []; globalThis.fetch = async (url, init) => { calls.push(url); return new Response('{}', { status: 200 }); };
+r = await post({ code: 'medic-2027', fileName: 'a.pdf', pdfBase64: pdf }, { ...menv, FLOW_URL: env.FLOW_URL });
+assert.equal(r.status, 200); assert.equal(calls.length, 1); assert.equal(sent.length, 0);
 console.log('relay function checks passed');
