@@ -227,6 +227,8 @@ canvas.sig { display: block; width: 100%; height: 120px; border: 1px solid #8a90
 .dlg { background: #fff; border-radius: 14px; padding: 16px 18px; max-width: 460px; width: 100%; }
 .dlg h3 { margin: 0 0 8px; font-size: 18px; }
 .dlg p { margin: 4px 0; word-break: break-word; }
+.dlg.busy { text-align: center; padding: 22px 18px; font-weight: 600; }
+.dlg .codein { width: 100%; font-size: 18px; padding: 10px 12px; margin-top: 8px; border: 1px solid #8a9099; border-radius: 8px; }
 .dbtns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .dbtns button { min-height: 44px; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; background: #222; color: #fff; padding: 10px 16px; border-radius: 10px; }
@@ -1878,7 +1880,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     var st = {}, k;
     for (k in d.st) if (k !== 'sig' && k !== 'sigAspect') st[k] = d.st[k];
     return { mod: d.mod, examLabel: d.examLabel, formId: d.form.id, st: st, sig: strokes, timer: timer,
-      saved: d === app.cur ? isSaved() : !!d.saved, everSaved: !!d.everSaved, savedAt: d.savedAt || '' };
+      saved: d === app.cur ? isSaved() : !!d.saved, everSaved: !!d.everSaved, savedAt: d.savedAt || '',
+      uploads: d.uploads || 0 };
   }
   /* The sheet on screen has a PDF and has not been changed since. */
   function isSaved() { return !!(app.cur && app.cur.everSaved && !app.dirty); }
@@ -1924,12 +1927,18 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         var tm = x.timer || {};
         var d = { mod: x.mod, examLabel: x.examLabel, form: form, st: st, sig: x.sig || [],
           timer: { running: !!tm.running, start: +tm.start || 0, acc: +tm.acc || 0 },
-          saved: !!x.saved, everSaved: !!x.everSaved, savedAt: x.savedAt || '' };
+          saved: !!x.saved, everSaved: !!x.everSaved, savedAt: x.savedAt || '', uploads: +x.uploads || 0 };
         app.open.push(d);
         if (i === data.onScreen) back = d;
       });
     } catch (e) { app.open = []; back = null; }
     return back;
+  }
+
+  function fineText() {
+    return (central.on ? 'Save PDF files each sheet in the county folder. ' : 'Each sheet leaves as a PDF when you tap Save PDF. ') +
+      'Sheets are also held in this browser tab, so you can get back to them, until you clear them or close the tab.' +
+      (central.on ? '' : ' Nothing is sent anywhere.');
   }
 
   /* ================= start screen ================= */
@@ -2060,8 +2069,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     });
 
     h.appendChild(s1); h.appendChild(s2); h.appendChild(s3);
-    h.appendChild(el('p', 'fine', 'Each sheet leaves as a PDF when you tap Save PDF. Sheets are also held in this browser tab, ' +
-      'so you can get back to them, until you clear them or close the tab. Nothing is sent anywhere.'));
+    var fine = el('p', 'fine', fineText()); fine.id = 'fine';
+    h.appendChild(fine);
     root.appendChild(h);
     window.scrollTo(0, 0);
   }
@@ -2827,28 +2836,135 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 4000);
   }
 
+  /* Marks the sheet on screen as saved: it moves to Saved sheets when left. */
+  function markSaved() {
+    var now = new Date(), hh = now.getHours(), mm = now.getMinutes();
+    app.dirty = false;
+    if (app.cur) { app.cur.everSaved = true; app.cur.savedAt = (hh < 10 ? '0' : '') + hh + (mm < 10 ? '0' : '') + mm; }
+    saveLabel(); keepNow();
+  }
+  var KEPT_NOTE = 'This sheet stays under Saved sheets on the Forms screen, in case you need to reopen it.';
+
+  /* Hands the PDF to this device: the share sheet on a touch device, a download elsewhere. */
+  function deviceSave(blob, name, then) {
+    var file = null;
+    try { file = new File([blob], name, { type: 'application/pdf' }); } catch (err) { file = null; }
+    var touch = (navigator.maxTouchPoints || 0) > 1;
+    if (touch && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file] }).then(then, function (err) {
+        if (err && err.name === 'AbortError') toast('Not saved. The share sheet was closed.');
+        else { download(blob, name); then(); }
+      });
+    } else { download(blob, name); then(); }
+  }
+
   function exportPdf() {
     var out;
     try { out = makePdf(); }
     catch (err) { dialog('The PDF could not be made', [String(err && err.message || err)], [{ label: 'OK' }]); return; }
-    var blob = out.doc.output('blob'), name = out.name, file = null;
-    try { file = new File([blob], name, { type: 'application/pdf' }); } catch (err) { file = null; }
-    function done() {
-      var now = new Date(), hh = now.getHours(), mm = now.getMinutes();
-      app.dirty = false;
-      if (app.cur) { app.cur.everSaved = true; app.cur.savedAt = (hh < 10 ? '0' : '') + hh + (mm < 10 ? '0' : '') + mm; }
-      saveLabel(); keepNow();
-      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee. ' +
-        'This sheet stays under Saved sheets on the Forms screen, in case you need to reopen it.'],
+    var blob = out.doc.output('blob'), name = out.name;
+    function handed() {
+      markSaved();
+      dialog('PDF handed off', [name, 'Check that it saved to the folder, then start the next trainee. ' + KEPT_NOTE],
         [{ label: 'Stay on this sheet' }, { label: 'Save again', fn: exportPdf }, { label: 'Next trainee', cls: 'primary', fn: nextTrainee }]);
     }
-    var touch = (navigator.maxTouchPoints || 0) > 1;
-    if (touch && file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file] }).then(done, function (err) {
-        if (err && err.name === 'AbortError') toast('Not saved. The share sheet was closed.');
-        else { download(blob, name); done(); }
-      });
-    } else { download(blob, name); done(); }
+    if (central.on) sendCentral(out, blob, name, handed);
+    else deviceSave(blob, name, handed);
+  }
+
+  /* ================= filing in the county folder ================= */
+
+  /* When the site has its relay set up (/api/save), Save PDF files the PDF in the county folder
+     through it. The evaluator code is asked once and kept for this tab only. */
+  var central = { on: false, code: '' }, CODE = 'emt-eval-code';
+  app.central = central;
+  function codeStore(v) {
+    var s = store(); if (!s) return;
+    try { if (v) s.setItem(CODE, v); else s.removeItem(CODE); } catch (e) { /* asked again after a reload */ }
+  }
+  function probeCentral() {
+    if (!/^https?:$/.test(location.protocol) || !window.fetch) return;
+    try { central.code = (store() && store().getItem(CODE)) || ''; } catch (e) { central.code = ''; }
+    fetch('/api/save', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      central.on = !!(j && j.configured);
+      var f = $('#fine'); if (f) f.textContent = fineText();
+    }).catch(function () { central.on = false; });
+  }
+  function relay(body) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, 60000);
+    return fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { status: r.status, j: j }; }); })
+      .then(function (x) { clearTimeout(timer); return x; }, function (e) { clearTimeout(timer); throw e; });
+  }
+  function busy(msg) {
+    closeDialog();
+    var ov = el('div', 'ov'); ov.id = 'ov';
+    var d = el('div', 'dlg busy'); d.appendChild(el('p', '', msg));
+    ov.appendChild(d); document.body.appendChild(ov);
+  }
+
+  function askCode(msg, next) {
+    closeDialog();
+    var ov = el('div', 'ov'); ov.id = 'ov';
+    var d = el('div', 'dlg');
+    d.appendChild(el('h3', '', 'Evaluator code'));
+    d.appendChild(el('p', '', msg || 'Enter the evaluator code to file PDFs in the county folder. It is asked once on this device.'));
+    var inp = el('input', 'codein'); inp.type = 'password'; inp.autocomplete = 'off'; inp.id = 'codein';
+    inp.setAttribute('autocapitalize', 'none'); inp.setAttribute('autocorrect', 'off'); inp.setAttribute('aria-label', 'Evaluator code');
+    d.appendChild(inp);
+    var bs = el('div', 'dbtns');
+    var no = el('button', 'ghost', 'Cancel'); no.type = 'button';
+    var ok = el('button', 'primary', 'Continue'); ok.type = 'button';
+    no.addEventListener('click', closeDialog);
+    function go() {
+      var v = inp.value.trim(); if (!v) { inp.focus(); return; }
+      busy('Checking the code\u2026');
+      relay({ code: v, check: true }).then(function (x) {
+        if (x.status === 200 && x.j.ok) { central.code = v; codeStore(v); closeDialog(); next(); }
+        else if (x.status === 401) askCode('That code was not accepted. Try again.', next);
+        else notFiled('The county folder could not be reached to check the code.', next);
+      }, function () { notFiled('No connection. The code could not be checked.', next); });
+    }
+    ok.addEventListener('click', go);
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
+    bs.appendChild(no); bs.appendChild(ok); d.appendChild(bs); ov.appendChild(d); document.body.appendChild(ov);
+    inp.focus();
+  }
+
+  var lastDevice = null;   /* saves the PDF in hand to this device, from the "not filed" question */
+  function notFiled(why, retry) {
+    dialog('The PDF was not filed', [why, 'Nothing is lost. The sheet is still here.'],
+      [{ label: 'Go back' }, { label: 'Save to this device instead', fn: function () { if (lastDevice) lastDevice(); } },
+       { label: 'Try again', cls: 'primary', fn: retry }]);
+  }
+
+  function sendCentral(out, blob, name, handed) {
+    var d = app.cur;
+    lastDevice = function () { deviceSave(blob, name, handed); };
+    function again() { sendCentral(out, blob, name, handed); }
+    if (!central.code) { askCode('', again); return; }
+    var sendName = d.uploads ? name.replace(/\.pdf$/i, ' (' + (d.uploads + 1) + ').pdf') : name;
+    var b64 = String(out.doc.output('datauristring')).split('base64,')[1] || '';
+    busy('Filing the PDF in the county folder\u2026');
+    relay({ code: central.code, fileName: sendName, pdfBase64: b64 }).then(function (x) {
+      if (x.status === 200 && x.j.ok) {
+        d.uploads = (d.uploads || 0) + 1;
+        if (app.cur === d) markSaved(); else keepNow();
+        dialog('PDF filed in the county folder', [x.j.fileName || sendName, KEPT_NOTE],
+          [{ label: 'Stay on this sheet' },
+           { label: 'Also save a copy here', fn: function () { deviceSave(blob, name, function () { toast('Copy handed to this device.'); }); } },
+           { label: 'Next trainee', cls: 'primary', fn: nextTrainee }]);
+      } else if (x.status === 401) {
+        central.code = ''; codeStore('');
+        askCode('The evaluator code is no longer accepted. Enter the current code.', again);
+      } else if (x.status === 503) {
+        central.on = false;
+        notFiled('Filing to the county folder is switched off right now.', again);
+      } else notFiled(x.j && x.j.error === 'flow_failed' ? 'The county folder did not accept the file.' :
+        'The county folder could not be reached.', again);
+    }, function () { notFiled('No connection, or the folder took too long to answer.', again); });
   }
 
   window.addEventListener('beforeunload', function (e) {
@@ -2858,6 +2974,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
   document.addEventListener('visibilitychange', function () { if (document.hidden) keepNow(); });
   window.addEventListener('pagehide', keepNow);
 
+  probeCentral();
   var back = keepLoad();
   if (back) { resume(back); toast('Your unsaved sheet is back after the page reloaded.'); }
   else showHome();
