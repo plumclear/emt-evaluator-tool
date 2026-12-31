@@ -19,6 +19,7 @@ async function open(mod, exam, injury) {
   await page.click(`.btns >> text="Mod ${mod}"`);
   await page.click(`.step:nth-of-type(2) .btns >> text="${exam}"`).catch(async () => { await page.click(`button.big:has-text("${exam}")`); });
   if (injury) await page.click(`button.big:has-text("${injury}")`);
+  await page.evaluate(() => { window.EVAL_APP.st.noClock = true; });   // score without the clock
   await page.waitForSelector('#paper');
 }
 async function pdf(name) {

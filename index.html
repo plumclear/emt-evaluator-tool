@@ -73,6 +73,19 @@ body.at-home { background: #fff; }
 .clock { font: 700 20px/1 ui-monospace, Menlo, monospace; min-width: 62px; text-align: center; }
 .clock.run { color: #9fe3a5; }
 .clock.over { color: #ff8a80; }
+.clockbar { display: none; }
+body.noclock .top { flex-wrap: wrap; }
+body.noclock .clockbar {
+  display: flex; flex: 0 0 100%; order: 99; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 2px; padding: 12px 14px; min-height: 58px; border: 0; border-radius: 10px;
+  background: #18a13b; color: #fff; text-align: center; animation: clockpulse 1.3s ease-in-out infinite;
+}
+body.noclock .clockbar b { font-size: 22px; letter-spacing: 0.03em; }
+body.noclock .clockbar span { font-size: 14px; }
+body.noclock #tgo { background: #18a13b; border-color: #18a13b; font-weight: 800; }
+body.noclock .tbl, body.noclock .crits { opacity: 0.55; }
+@keyframes clockpulse { 0%, 100% { background: #18a13b; } 50% { background: #0f7a2b; } }
+@media (prefers-reduced-motion: reduce) { body.noclock .clockbar { animation: none; } }
 .lim { font-size: 12px; opacity: 0.8; }
 .score { display: flex; flex-direction: column; align-items: center; line-height: 1.1; padding: 3px 10px; border-radius: 8px; background: #7a1c16; min-width: 74px; }
 .score b { font-size: 16px; }
@@ -1242,7 +1255,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     return {
       trainee: '', eid: '',
       chk: {}, val: {}, over: {}, notes: {}, crit: {},
-      feedback: '', scenario: null, time: '', timeManual: false,
+      feedback: '', scenario: null, time: '', timeManual: false, noClock: false,
       pass: null, retest: false, proctor: '', date: '', remediation: '',
       sig: null, sigAspect: 4
     };
@@ -2295,6 +2308,10 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     top.appendChild(sc);
     var save = el('button', 'primary', 'Save PDF'); save.type = 'button'; save.id = 'save';
     top.appendChild(save);
+    var cbar = el('button', 'clockbar'); cbar.type = 'button'; cbar.id = 'clockbar';
+    cbar.appendChild(el('b', '', '\u25B6 START CLOCK'));
+    cbar.appendChild(el('span', '', 'Tap when the scenario begins. Scoring is locked until the clock starts.'));
+    top.appendChild(cbar);
     root.appendChild(top);
 
     /* paper */
@@ -2412,8 +2429,38 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     ['#save', '#save2'].forEach(function (q) { var b = $(q); if (b && b.textContent !== t) b.textContent = t; });
   }
 
+  /* Scoring stays locked until the scenario clock has been started (or a time typed in,
+     or the evaluator chose to score without the clock). Typed fields and notes stay open. */
+  function locked() {
+    var st = app.st;
+    return !!st && !app.timer.running && elapsed() === 0 && !st.timeManual && !st.noClock;
+  }
+  function lockUI() { document.body.classList.toggle('noclock', !!app.form && locked()); }
+  function askClock() {
+    dialog('Start the clock first', ['Scoring is locked until the scenario clock is started.'],
+      [{ label: 'Not yet' },
+       { label: 'Score without the clock', fn: function () { app.st.noClock = true; touchDirty(); lockUI(); } },
+       { label: 'Start clock', cls: 'primary', fn: startTimer }]);
+  }
+  function scoringTarget(t) {
+    if (!t || !t.closest || !t.closest('.tbl, .crits')) return false;
+    if (t.closest('.nb, .note, .fline, .colhead, .totalrow')) return false;
+    return !!t.closest('label.bx, input, .aw, .row.simple');
+  }
+
   function wire(paper, top) {
     var st = app.st, form = app.form;
+
+    paper.addEventListener('click', function (e) {
+      if (!locked() || !scoringTarget(e.target)) return;
+      e.preventDefault(); e.stopPropagation();
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      askClock();
+    }, true);
+    paper.addEventListener('focusin', function (e) {
+      if (!locked() || !e.target.matches('input[data-v]') || !scoringTarget(e.target)) return;
+      e.target.blur();
+    });
 
     paper.addEventListener('change', function (e) {
       var t = e.target;
@@ -2491,6 +2538,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     top.addEventListener('click', function (e) {
       var t = e.target;
       if (t.closest('#back')) { askLeave(); return; }
+      if (t.closest('#clockbar')) { startTimer(); return; }
       if (t.closest('#tgo')) { app.timer.running ? stopTimer(false) : startTimer(); return; }
       if (t.closest('#treset')) {
         if (elapsed() > 0) dialog('Reset the clock?', ['The clock goes back to 00:00.'],
@@ -2591,6 +2639,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     hint.textContent = 'Score ' + CORE.fmt(tot) + ' of ' + CORE.fmt(form.total) + ', pass mark ' + form.pass + '. ' +
       (n ? n + ' critical fail' + (n > 1 ? 's' : '') + ' marked.' : 'No critical fails marked.');
     hint.classList.toggle('bad', n > 0);
+    lockUI();
   }
 
   /* ================= clock ================= */
@@ -2611,6 +2660,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
       var inp = $('input[data-f="time"]'); if (inp && document.activeElement !== inp) inp.value = st.time;
     }
     var go = $('#tgo'); if (go) go.textContent = app.timer.running ? 'Stop' : (ms > 0 ? 'Resume' : 'Start');
+    lockUI();
   }
   function startTimer() {
     var t = app.timer;
@@ -2724,17 +2774,21 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     setTimeout(function () { t.remove(); }, 3500);
   }
 
-  /* Leaving never clears an unsaved sheet: it waits under "Sheets in progress". */
-  function askLeave() { showHome(); }
+  /* Leaving never clears an unsaved sheet, and never happens without a question. */
+  function askUnsaved(keepLabel, go) {
+    dialog('This sheet is not saved yet', ['Save its PDF first.',
+      'Or keep it unsaved and come back to it later: it waits under Sheets in progress on the Forms screen.'],
+      [{ label: 'Stay' }, { label: keepLabel, fn: go }, { label: 'Save PDF', cls: 'primary', fn: doSave }]);
+  }
+  function askLeave() {
+    if (!app.dirty) { showHome(); return; }
+    askUnsaved('Keep it and go to Forms', showHome);
+  }
   function askNext() {
     if (!app.dirty) { nextTrainee(); return; }
-    dialog('This sheet is not saved yet', ['Save its PDF before the next trainee.',
-      'Or keep it unsaved and come back to it later: tap Forms, then pick it under Sheets in progress.'],
-      [{ label: 'Stay' },
-       { label: 'Keep it and start next', fn: function () {
-         nextTrainee(); toast('Unsaved sheet kept. Tap Forms to go back to it.');
-       } },
-       { label: 'Save PDF', cls: 'primary', fn: doSave }]);
+    askUnsaved('Keep it and start next', function () {
+      nextTrainee(); toast('Unsaved sheet kept. Tap Forms to go back to it.');
+    });
   }
   function nextTrainee() { openSheet(app.form, app.examLabel); }
 

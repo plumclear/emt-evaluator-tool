@@ -12,12 +12,48 @@ page.on('pageerror', e => errs.push(e.message));
 await page.goto('file:///home/user/work/tool/dist/index.html');
 const st = () => page.evaluate(() => JSON.parse(JSON.stringify(window.EVAL_APP.st)));
 const score = () => page.evaluate(() => document.querySelector('#score b').textContent);
+const unlock = () => page.evaluate(() => { window.EVAL_APP.st.noClock = true; });   // score without the clock
+const leave = async () => { await page.click('#back'); if (await page.locator('.dlg').count()) await page.click('.dlg >> text="Keep it and go to Forms"'); };
 
 // storage stays empty
 await page.click('text="Mod 3"'); await page.click('button.big:has-text("Trauma")');
 assert.equal(await page.locator('.step:nth-of-type(3) button, .step >> nth=2 >> button').count() >= 4, true);
 await page.click('button.big:has-text("Pelvis Injury")');
 assert.match(await page.textContent('.top .ttl b'), /Mod 3 · Trauma - Pelvis Injury/);
+
+// scoring is locked until the clock starts; typed fields and notes stay open
+assert.equal(await page.locator('#clockbar').isVisible(), true);
+await page.click('.row[data-id="r1"] .tx');
+assert.match(await page.textContent('.dlg h3'), /Start the clock first/);
+await page.click('.dlg >> text="Not yet"'); assert.equal(await score(), '0 / 49');
+await page.click('input[data-k="r12.b0"]', { force: true });
+assert.match(await page.textContent('.dlg h3'), /Start the clock first/);
+await page.click('.dlg >> text="Not yet"');
+assert.equal(await page.locator('input[data-k="r12.b0"]').isChecked(), false);
+await page.click('[data-aw="r1"]'); await page.click('.dlg >> text="Not yet"'); assert.equal(await score(), '0 / 49');
+const critK = await page.evaluate(() => document.querySelector('.crits input[data-c]:not([data-auto])').getAttribute('data-k'));
+await page.click(`.crits input[data-k="${critK}"]`, { force: true }); await page.click('.dlg >> text="Not yet"');
+assert.equal(await page.locator(`.crits input[data-k="${critK}"]`).isChecked(), false);
+await page.fill('input[data-f="trainee"]', 'Lock Test'); assert.equal(await page.locator('.dlg').count(), 0);
+await page.click('[data-note="r2"]'); await page.fill('textarea[data-n="r2"]', 'typed before the clock');
+assert.equal(await page.locator('.dlg').count(), 0);
+await page.fill('textarea[data-n="r2"]', ''); await page.click('[data-note="r2"]'); await page.fill('input[data-f="trainee"]', '');
+// "Start clock" in the question starts it and unlocks
+await page.click('.row[data-id="r1"] .tx'); await page.click('.dlg >> text="Start clock"');
+assert.equal(await page.evaluate(() => window.EVAL_APP.timer.running), true);
+assert.equal(await page.locator('#clockbar').isVisible(), false);
+await page.click('.row[data-id="r1"] .tx'); assert.equal(await score(), '1 / 49');
+await page.click('.row[data-id="r1"] .tx'); assert.equal(await score(), '0 / 49');
+// resetting the clock locks again; the big bar starts it
+await page.click('#tgo'); await page.click('#treset'); await page.click('.dlg >> text="Reset"');
+assert.equal(await page.locator('#clockbar').isVisible(), true);
+await page.click('#clockbar');
+assert.equal(await page.evaluate(() => window.EVAL_APP.timer.running), true);
+await page.click('#tgo'); await page.click('#treset'); await page.click('.dlg >> text="Reset"');
+// "Score without the clock" lifts the lock for this sheet
+await page.click('.row[data-id="r1"] .tx'); await page.click('.dlg >> text="Score without the clock"');
+assert.equal(await page.locator('#clockbar').isVisible(), false);
+assert.equal(await score(), '0 / 49');
 
 // exclusive boxes
 await page.click('input[data-k="r12.b0"]'); await page.click('input[data-k="r12.b1"]');
@@ -74,14 +110,14 @@ console.log('shared:', await page.evaluate(() => window.__shared));
 await page.click('.dlg >> text="Stay on this sheet"');
 // leaving a saved sheet keeps it under Saved sheets
 assert.equal(await page.textContent('#save'), 'Save again');
-await page.click('#back');
+await leave();
 assert.equal(await page.locator('.home').isVisible(), true);
 assert.equal(await page.locator('.drafts.unsaved').count(), 0);
 assert.equal(await page.locator('.saved .draft').count(), 2);
 assert.match(await page.textContent('.saved .draft .dgo >> nth=0'), /A\/B: Test\?.*Mod 3 · Trauma - Pelvis Injury.*PDF saved \d{4}/);
 
 // an unsaved sheet is kept when leaving, and comes back as it was
-await page.click('text="Mod 2"'); await page.click('button.big:has-text("Medical")');
+await page.click('text="Mod 2"'); await page.click('button.big:has-text("Medical")'); await unlock();
 await page.fill('input[data-f="trainee"]', 'Jane Doe'); await page.fill('input[data-f="eid"]', '12345');
 await page.click('.row[data-id="r1"] .tx');
 await page.click('input[data-k="r12.b1"]');
@@ -96,8 +132,15 @@ const box = await page.locator('#sig').boundingBox();
 await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down(); await page.mouse.move(box.x + 140, box.y + 60, { steps: 5 }); await page.mouse.up();
 await page.click('#tgo'); await page.waitForTimeout(1200);
 const before = await st(); const scoreBefore = await score();
-await page.click('#back');
-assert.equal(await page.locator('.dlg').count(), 0);
+await page.click('#back');   // unsaved: asks first
+assert.match(await page.textContent('.dlg h3'), /not saved yet/);
+await page.click('.dlg >> text="Stay"');
+assert.match(await page.textContent('.top .ttl b'), /Mod 2 · Medical/);
+await page.click('#back'); await page.click('.dlg >> text="Save PDF"');
+assert.match(await page.textContent('.dlg h3'), /Before you save/);
+await page.click('.dlg >> text="Go back"');
+await page.click('#back'); await page.click('.dlg >> text="Keep it and go to Forms"');
+assert.equal(await page.locator('.home').isVisible(), true);
 assert.match(await page.textContent('.unsaved .draft .dgo'), /Jane Doe/);
 assert.match(await page.textContent('.unsaved .draft .dgo'), /Mod 2 · Medical/);
 assert.match(await page.textContent('.unsaved .draft .dgo'), /clock running/);
@@ -117,7 +160,7 @@ await page.click('.dlg >> text="Go back"');
 await page.click('#next'); await page.click('.dlg >> text="Keep it and start next"');
 assert.equal(await page.inputValue('input[data-f="trainee"]'), '');
 assert.match(await page.textContent('#back'), /2 unsaved/);
-await page.click('#back');   // untouched blank sheet is dropped
+await leave();   // untouched blank sheet is dropped
 assert.equal(await page.locator('.unsaved .draft').count(), 2);
 // back to the first one
 await page.click('.draft .dgo:has-text("Jane Doe")');
@@ -147,7 +190,7 @@ await page.click('#save'); await page.waitForSelector('.dlg');
 if (await page.locator('.dlg >> text="Save anyway"').count()) await page.click('.dlg >> text="Save anyway"');
 await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
 await page.click('.dlg >> text="Stay on this sheet"');
-await page.click('#back');
+await leave();
 assert.equal(await page.locator('.unsaved .draft').count(), 1);
 assert.match(await page.textContent('.unsaved .draft .dgo'), /Sam Roe/);
 // discard asks first
@@ -167,13 +210,13 @@ assert.equal(await page.textContent('#save'), 'Save again');
 assert.equal(await page.locator('#back .badge').count(), 0);
 await page.click('#next');   // unchanged saved sheet: no question asked
 assert.equal(await page.locator('.dlg').count(), 0);
-await page.click('#back');
+await leave();
 assert.equal(await page.locator('.saved .draft').count(), 3);
 // changing a saved sheet moves it back to Sheets in progress until it is saved again
 await page.click('.saved .dgo:has-text("Jane Doe")');
 await page.fill('textarea[data-f="feedback"]', 'Good scene control. Reviewed with trainee.');
 assert.equal(await page.textContent('#save'), 'Save PDF');
-await page.click('#back');
+await leave();
 assert.match(await page.textContent('.unsaved .draft .dgo'), /Jane Doe.*changed since its PDF/);
 assert.equal(await page.locator('.saved .draft').count(), 2);
 await page.click('.unsaved .dgo:has-text("Jane Doe")');
@@ -181,7 +224,7 @@ await page.click('#save'); await page.waitForSelector('.dlg');
 if (await page.locator('.dlg >> text="Save anyway"').count()) await page.click('.dlg >> text="Save anyway"');
 await page.waitForSelector('.dlg h3:has-text("PDF handed off")');
 await page.click('.dlg >> text="Next trainee"');
-await page.click('#back');
+await leave();
 assert.equal(await page.locator('.drafts.unsaved').count(), 0);
 assert.equal(await page.locator('.saved .draft').count(), 3);
 // clearing saved sheets: one, then all
@@ -194,7 +237,7 @@ assert.equal(await page.locator('.drafts').count(), 0);
 // a reload keeps unsaved sheets, in this tab only
 const kept = () => page.evaluate(() => { const r = sessionStorage.getItem('emt-eval-unsaved-v1'); return r ? JSON.parse(r) : null; });
 assert.equal(await kept(), null);
-await page.click('text="Mod 2"'); await page.click('button.big:has-text("Medical")');
+await page.click('text="Mod 2"'); await page.click('button.big:has-text("Medical")'); await unlock();
 await page.fill('input[data-f="trainee"]', 'Rita Lo'); await page.click('.row[data-id="r1"] .tx');
 await page.locator('#sig').scrollIntoViewIfNeeded();
 const b2 = await page.locator('#sig').boundingBox();
@@ -202,8 +245,8 @@ const b2 = await page.locator('#sig').boundingBox();
 await page.mouse.move(b2.x + 30, b2.y + 30); await page.mouse.down(); await page.mouse.move(b2.x + 160, b2.y + 50, { steps: 5 }); await page.mouse.up();
 assert.equal(await page.evaluate(() => window.EVAL_APP.sig.empty()), false);
 await page.click('#tgo');
-await page.click('#back');
-await page.click('text="Mod 1"'); await page.click('button.big:has-text("Vital Signs")');
+await leave();
+await page.click('text="Mod 1"'); await page.click('button.big:has-text("Vital Signs")'); await unlock();
 await page.fill('input[data-f="trainee"]', 'Al Vu'); await page.click('.row[data-id="r1"] .tx');
 await page.click('[data-note="r1"]'); await page.fill('textarea[data-n="r1"]', 'Cuff too loose');
 await page.click('[data-pass="YES"]');
@@ -220,7 +263,7 @@ const sAfter = await st();
 for (const key of ['trainee', 'chk', 'notes', 'pass', 'proctor', 'date']) assert.deepEqual(sAfter[key], sBefore[key], key);
 assert.equal(await page.inputValue('textarea[data-n="r1"]'), 'Cuff too loose');
 assert.match(await page.textContent('#back'), /1 unsaved/);
-await page.click('#back');
+await leave();
 assert.equal(await page.locator('.unsaved .draft').count(), 2);
 assert.match(await page.textContent('.draft .dgo:has-text("Rita Lo")'), /clock running/);
 await page.click('.draft .dgo:has-text("Rita Lo")');
@@ -248,7 +291,7 @@ await page.click('.dlg >> text="Stay on this sheet"');
 await page.reload();   // the saved sheet comes back too, still marked saved
 assert.match(await page.textContent('.top .ttl b'), /Mod 2 · Medical/);
 assert.equal(await page.textContent('#save'), 'Save again');
-await page.click('#back');
+await leave();
 assert.equal(await page.locator('.unsaved .draft').count(), 1);
 assert.equal(await page.locator('.saved .draft').count(), 1);
 await page.click('.draft >> text="Discard"'); await page.click('.dlg .danger');

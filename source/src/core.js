@@ -108,7 +108,7 @@
     return {
       trainee: '', eid: '',
       chk: {}, val: {}, over: {}, notes: {}, crit: {},
-      feedback: '', scenario: null, time: '', timeManual: false,
+      feedback: '', scenario: null, time: '', timeManual: false, noClock: false,
       pass: null, retest: false, proctor: '', date: '', remediation: '',
       sig: null, sigAspect: 4
     };

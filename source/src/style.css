@@ -60,6 +60,19 @@ body.at-home { background: #fff; }
 .clock { font: 700 20px/1 ui-monospace, Menlo, monospace; min-width: 62px; text-align: center; }
 .clock.run { color: #9fe3a5; }
 .clock.over { color: #ff8a80; }
+.clockbar { display: none; }
+body.noclock .top { flex-wrap: wrap; }
+body.noclock .clockbar {
+  display: flex; flex: 0 0 100%; order: 99; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 2px; padding: 12px 14px; min-height: 58px; border: 0; border-radius: 10px;
+  background: #18a13b; color: #fff; text-align: center; animation: clockpulse 1.3s ease-in-out infinite;
+}
+body.noclock .clockbar b { font-size: 22px; letter-spacing: 0.03em; }
+body.noclock .clockbar span { font-size: 14px; }
+body.noclock #tgo { background: #18a13b; border-color: #18a13b; font-weight: 800; }
+body.noclock .tbl, body.noclock .crits { opacity: 0.55; }
+@keyframes clockpulse { 0%, 100% { background: #18a13b; } 50% { background: #0f7a2b; } }
+@media (prefers-reduced-motion: reduce) { body.noclock .clockbar { animation: none; } }
 .lim { font-size: 12px; opacity: 0.8; }
 .score { display: flex; flex-direction: column; align-items: center; line-height: 1.1; padding: 3px 10px; border-radius: 8px; background: #7a1c16; min-width: 74px; }
 .score b { font-size: 16px; }
